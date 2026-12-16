@@ -1,3 +1,4 @@
+import { toggleThreadArchive } from "../ThreadMenuActions";
 import {
   BellIcon,
   BotIcon,
@@ -1732,6 +1733,39 @@ function SubTitle({ children, first }: { children: ReactNode; first?: boolean })
   return <h3 className={cn("mb-2 text-sm font-medium text-muted-foreground", !first && "mt-6")}>{children}</h3>;
 }
 
+function ArchivedThreads() {
+  const t = useT();
+  const threads = useStore((s) => s.threads);
+  const more = useStore((s) => s.threadsCursor);
+  const loading = useStore((s) => s.loadingMore);
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
+  const archived = Object.values(threads)
+    .filter((thread) => thread.archived && [thread.title, thread.cwd, thread.agentId].some((value) => value?.toLowerCase().includes(needle)))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  return (
+    <details className="mt-5">
+      <summary className="cursor-pointer text-sm font-medium">{t("sidebar.archived")} ({archived.length})</summary>
+      <div className="mt-3">
+        <Input aria-label={t("sidebar.search")} placeholder={t("sidebar.search")} value={query} onChange={(event) => setQuery(event.target.value)} />
+        <div className="max-h-80 overflow-y-auto">
+          {archived.map((thread) => (
+            <div key={thread.id} className="flex items-center gap-2 border-b border-border py-2">
+              <button type="button" className="min-w-0 flex-1 text-start text-sm hover:underline"
+                onClick={() => actions.navigate({ view: "thread", threadId: thread.id })}>
+                <span className="block truncate">{thread.title}</span>
+                <span className="block truncate text-xs text-muted-foreground">{thread.agentId} · {thread.cwd}</span>
+              </button>
+              <Button size="sm" variant="outline" onClick={() => toggleThreadArchive(thread, t)}>{t("thread.unarchive")}</Button>
+            </div>
+          ))}
+          {more && <Button size="sm" variant="outline" disabled={loading} onClick={() => void actions.loadMoreThreads()}>{t("sidebar.loadOlder")}</Button>}
+        </div>
+      </div>
+    </details>
+  );
+}
+
 function ThreadsSection() {
   const t = useT();
   const showLimits = usePrefs((s) => s.composerShowLimits);
@@ -1784,6 +1818,7 @@ function ThreadsSection() {
           <Switch checked={hideDisabled} aria-label={t("settings.hideDisabledHistory")} onCheckedChange={setHideDisabledAgentHistory} />
         </Row>
       </Group>
+      <ArchivedThreads />
       <SubTitle>{t("settings.titles")}</SubTitle>
       <Group>
         <AutoTitleSetting />
@@ -2414,6 +2449,8 @@ function StorageSection() {
       <SectionTitle title={t("settings.storage")} />
       {remoteClient ? <p className="mb-3 text-xs text-muted-foreground">{t("settings.hostOnly")}</p> : null}
       <Group>
+        <Row label="Codex"><code className="text-xs">Documents/Codex/YYYY-MM-DD/new-chat</code></Row>
+        <Row label="DeepSeek (DSH)"><code className="text-xs">Documents/DeepSeek</code></Row>
         <StorageRow label={t("storage.quickChats")} note={t("storage.quickChatsHint")} folder={status.quickChats} open={local} {...chosen("quick_chats", status.quickChats)} />
         {status.earlierQuickChats
           .filter((folder) => folder.bytes > 0)

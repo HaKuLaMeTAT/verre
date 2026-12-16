@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/EveningStudy/verre/releases"><strong>下载安装</strong></a> ·
+  <a href="https://github.com/EveningStudy/verre/releases"><strong>上游原版下载</strong></a> ·
   <a href="../remote.md">远程访问</a> ·
   <a href="../ARCHITECTURE.md">架构说明</a> ·
   <a href="../../CONTRIBUTING.md">参与贡献</a>
@@ -31,6 +31,15 @@
 </p>
 
 **Verre**（法语“玻璃”，读作 vair）是一个轻量原生界面，默认支持 **22 个内置编程代理**——覆盖 **Claude Code**、**Codex**、**Cursor**、**Antigravity**、**Gemini CLI**、**DeepSeek Harness**、**Grok**、**GitHub Copilot**、**OpenCode**、**Cline**、**CodeBuddy / WorkBuddy**、**Kiro**、**Devin**、**Pi** 等主流工具，以及任意 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）代理，界面参照 [T3 Code](https://github.com/pingdotgg/t3code) 打造。
+
+## Windows 个人增强版 R3
+
+本分支基于 [Verre 0.7.2](https://github.com/EveningStudy/verre/tree/3245f8fea6781fd8d7920aa2e51dc846266db472)。上游安装包不含以下改动。可按[单文件构建说明](../windows-r3.md)生成 `verre-desktop.exe`。
+
+- **项目排序**　点击项目旁的「…」，选择「上移项目」或「下移项目」。首次移动会保存整个项目列表的顺序。对话更新不会再移动项目，新项目追加到末尾。选择「恢复按最近活动排序」即可切回自动模式。
+- **侧栏与归档**　普通项目不再按时间折叠。侧栏去掉「进行中」和「已归档」分区。在「设置 → 会话 → 已归档」中可搜索已加载的会话、加载更多、打开或取消归档。
+- **输入与审批**　用 Alt+Enter 换行，Shift+Enter 不再换行。低风险且已通过的自动审批提示折叠到执行详情，审批策略不变。
+- **快速对话**　Windows 下，Codex 在 `%USERPROFILE%\Documents\Codex\YYYY-MM-DD` 下创建 `new-chat`、`new-chat-2` 等独立目录。DeepSeek Harness（DSH）共用 `%USERPROFILE%\Documents\DeepSeek`。已有会话和明确指定的项目目录保持原样。
 
 ## 为什么叫「玻璃」
 
@@ -82,7 +91,7 @@ Verre 直接按各家官方协议拉起代理，并完整保留你本机的配�
 - **macOS：** Apple Silicon 与 Intel 版本的 `.dmg` / `.app` 与 `verre` CLI。
 - **Linux：** `.deb` 与 `.AppImage`（x86_64），以及静态链接的 `verre` CLI（x86_64 和 ARM64，Alpine 等 musl 系统也能直接运行）。
 
-Verre 的数据都在 `~/.verre`。快速对话和语音模型可以在**设置 → 存储**里换到其他磁盘；想把其余数据也搬走，或在 Windows 卸载时一并删除，见[数据目录](../desktop.md#data-folder)。
+Verre 的数据都在 `~/.verre`。除 Windows 上的 Codex 和 DeepSeek 快速对话外，其他快速对话和语音模型可以在**设置 → 存储**里换到其他磁盘；想把其余数据也搬走，或在 Windows 卸载时一并删除，见[数据目录](../desktop.md#data-folder)。
 
 发布包已启用应用内自动更新签名，暂未购买商业 OS 代码签名证书：
 

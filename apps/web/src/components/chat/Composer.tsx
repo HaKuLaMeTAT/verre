@@ -811,6 +811,18 @@ export function Composer(props: ComposerProps) {
           }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.key === "Enter" && (event.altKey || event.shiftKey)) {
+              event.preventDefault();
+              if (event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+                const area = event.currentTarget;
+                if (!document.execCommand("insertLineBreak")) {
+                  area.setRangeText("\n", area.selectionStart, area.selectionEnd, "end");
+                  setDraft(area.value);
+                  updateTrigger(area.value, area.selectionStart);
+                }
+              }
+              return;
+            }
             if (event.key === "Enter" && window.matchMedia("(pointer: coarse)").matches) return;
             if (trigger && suggestions.length > 0) {
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {

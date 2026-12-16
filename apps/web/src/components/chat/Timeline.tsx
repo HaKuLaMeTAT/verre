@@ -88,6 +88,11 @@ function isLogRow(item: Item) {
   );
 }
 
+function isLowRiskApproval(item: Item) {
+  return item.type === "notice" && item.level === "warning" &&
+    /^Automatic approval review approved \(risk: low, authorization: [^)]+\):/.test(item.text.trimStart());
+}
+
 function isStartupConfigNotice(text: string) {
   return (
     text.includes("unrecognized configuration setting") ||
@@ -155,7 +160,7 @@ function isFoldable(item: Item, preambles: Set<string>) {
     case "tool_call":
       return item.childThreadIds.length === 0;
     case "notice":
-      return item.level === "info" || (item.level === "warning" && isStartupConfigNotice(item.text));
+      return item.level === "info" || isLowRiskApproval(item) || (item.level === "warning" && isStartupConfigNotice(item.text));
     case "request":
       return item.resolution !== null;
     default:
@@ -412,11 +417,13 @@ function GroupItems({ items, threadId }: { items: Item[]; threadId: string }) {
 function WorkGroup({ items, live, threadId }: { items: Item[]; live: boolean; threadId: string }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const approvalLast = isLowRiskApproval(items.at(-1)!);
+  const showCurrent = live && !approvalLast;
   useFindReveal(
-    (itemId) => items.some((item, index) => item.id === itemId && (!live || index < items.length - 1)),
+    (itemId) => items.some((item, index) => item.id === itemId && (!showCurrent || index < items.length - 1)),
     () => setOpen(true),
   );
-  if (items.length === 1 && items[0]!.type !== "agent_message") {
+  if (items.length === 1 && !approvalLast && items[0]!.type !== "agent_message") {
     return (
       <div data-item-id={items[0]!.id}>
         <ItemView item={items[0]!} threadId={threadId} />
@@ -424,7 +431,7 @@ function WorkGroup({ items, live, threadId }: { items: Item[]; live: boolean; th
     );
   }
 
-  if (live) {
+  if (showCurrent) {
     const done = items.slice(0, -1);
     const current = items.at(-1)!;
     const failure = failureSummary(done, t);

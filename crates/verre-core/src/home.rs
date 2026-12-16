@@ -390,6 +390,35 @@ impl Home {
         self.change_state(|state| state.locations.voice_moving = moving)
     }
 
+    pub(crate) fn quick_chat_dir(&self, agent: &str, title: &str) -> Result<PathBuf> {
+        #[cfg(windows)]
+        if matches!(agent, "codex" | "deepseek") {
+            let documents = self.user_home().join("Documents");
+            if agent == "deepseek" {
+                let root = documents.join("DeepSeek");
+                fs::create_dir_all(&root).map_err(internal)?;
+                return crate::files::directory(&root);
+            }
+            let mut local = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+            // SAFETY: GetLocalTime fills the provided SYSTEMTIME without retaining it.
+            unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut local) };
+            let date = format!("{:04}-{:02}-{:02}", local.wYear, local.wMonth, local.wDay);
+            let parent = documents.join("Codex").join(date);
+            fs::create_dir_all(&parent).map_err(internal)?;
+            for n in 1..=10000 {
+                let name = if n == 1 { "new-chat".into() } else { format!("new-chat-{n}") };
+                let path = parent.join(name);
+                match fs::create_dir(&path) {
+                    Ok(()) => return Ok(crate::files::normalize(&path)),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => return Err(internal(error)),
+                }
+            }
+            return Err(internal("Could not allocate a unique Codex chat folder"));
+        }
+        self.create_scratch_dir(title)
+    }
+
     pub fn create_scratch_dir(&self, title: &str) -> Result<PathBuf> {
         let root = self.scratch_root()?;
         let date = utc_date(now());
@@ -875,6 +904,23 @@ fn data_directory_has_one_owner_until_closed() {
         && state.projects["second"].added
         && state.threads["thread"].pinned == Some(true)));
     assert!(other.read_state(|state| state.projects.is_empty()));
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn native_quick_chats_keep_projects_separate() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = Home::open(temp.path().join(".verre"), temp.path().into()).unwrap();
+    let documents = crate::files::normalize(temp.path()).join("Documents");
+    let first = home.quick_chat_dir("codex", "one").unwrap();
+    assert!(first.starts_with(documents.join("Codex")));
+    assert!(first.ends_with("new-chat"));
+    fs::write(first.join("keep"), "original").unwrap();
+    let second = home.quick_chat_dir("codex", "two").unwrap();
+    assert_eq!(second, first.with_file_name("new-chat-2"));
+    assert_eq!(fs::read_to_string(first.join("keep")).unwrap(), "original");
+    assert_eq!(home.quick_chat_dir("deepseek", "dsh").unwrap(), documents.join("DeepSeek"));
+    assert!(home.quick_chat_dir("other", "test").unwrap().starts_with(home.scratch_root().unwrap()));
 }
 
 #[cfg(test)]

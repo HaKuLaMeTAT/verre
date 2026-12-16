@@ -438,7 +438,7 @@ impl Core {
             })
             .unwrap_or_else(|| "New thread".into());
         let cwd = if params.cwd.trim().is_empty() {
-            self.home.create_scratch_dir(&title)?
+            self.home.quick_chat_dir(&params.agent_id, &title)?
         } else {
             crate::files::directory(Path::new(&params.cwd))?
         };

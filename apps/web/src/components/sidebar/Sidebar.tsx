@@ -1,7 +1,10 @@
 import {
   ArchiveIcon,
   ArchiveRestoreIcon,
+  ArrowDownIcon,
+  ArrowUpIcon,
   ArrowUpCircleIcon,
+  RotateCcwIcon,
   ChevronDownIcon,
   CircleAlertIcon,
   CodeIcon,
@@ -37,8 +40,8 @@ import { normalizePathKey as normalize, relativeTime } from "~/lib/format";
 import { ariaShortcut, formatShortcut, useBinding } from "~/lib/keyboard";
 import { cn, copyText } from "~/lib/utils";
 import { RpcFailure } from "~/api/protocol";
-import { type SidebarScope, setSidebarGroupOpen, setSidebarScope, THREAD_SOURCES, usePrefs } from "~/state/prefs";
-import { actions, compareActive, hasUnseenFailure, hiddenProjectKeys, isActiveRootThread, isCatalogStub, needsThreadAttention, useCanManageHost, useIsLocalDesktop, useStore } from "~/state/store";
+import { type SidebarScope, setManualProjectOrder, setSidebarGroupOpen, setSidebarScope, THREAD_SOURCES, usePrefs } from "~/state/prefs";
+import { actions, hasUnseenFailure, hiddenProjectKeys, isCatalogStub, needsThreadAttention, useCanManageHost, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { UsageOverviewButton } from "../chat/RateLimits";
@@ -103,7 +106,7 @@ function StatusLabel({ thread, iconOnly }: { thread: ThreadSummary; iconOnly?: b
 
 const ROW_HEIGHT = { project: 40, thread: 37, more: 29, empty: 29, loadall: 37, section: 40, heading: 32, subgroup: 30 } as const;
 
-type Heading = "active" | "pinned" | "quick" | "projects";
+type Heading = "pinned" | "quick" | "projects";
 
 type SidebarRow =
   | { kind: "project"; key: string; project: Pick<Project, "path" | "name" | "exists" | "pinned" | "hidden">; suffix?: string; count: number; archivable: number; collapsed: boolean; attention: string | null }
@@ -115,9 +118,8 @@ type SidebarRow =
   | { kind: "loadall"; key: string }
   | { kind: "empty"; key: string; text: string; inProject?: boolean; nested?: boolean };
 
-type SectionGroup = "older" | "missing" | "archived";
+type SectionGroup = "missing";
 
-const DAY = 86_400_000;
 
 /** Throwaway checkouts and temp folders: kept out of the main list unless something is happening there. */
 export function isScratchOrTempPath(path: string) {
@@ -146,6 +148,7 @@ function isQuickChatPath(path: string | null, app?: Pick<AppInfo, "quickChatDirs
   if (!path || !path.trim()) return true;
   if (QUICK_CHAT_PATHS.some((pattern) => pattern.test(path))) return true;
   if (app && normalize(path) === normalize(app.homeDir)) return true;
+  if (app && normalize(path) === normalize(`${app.homeDir}/Documents/DeepSeek`)) return true;
   const clean = (value: string) => value.replace(/^\\\\\?\\/, "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
   const target = clean(path);
   return (app?.quickChatDirs ?? []).some((dir) => {
@@ -402,6 +405,39 @@ const ThreadRow = memo(function ThreadRow({
   );
 });
 
+const ProjectKeys = createContext<string[]>([]);
+
+function ProjectOrderItems({ path }: { path: string }) {
+  const t = useT();
+  const keys = useContext(ProjectKeys);
+  const order = usePrefs((s) => s.manualProjectOrder);
+  const index = keys.indexOf(normalize(path));
+  if (index < 0) return null;
+  const move = (delta: number) => {
+    const next = order.length ? [...new Set([...order, ...keys])] : [...keys];
+    const from = next.indexOf(keys[index]!);
+    const to = next.indexOf(keys[index + delta]!);
+    if (from < 0 || to < 0) return;
+    [next[from], next[to]] = [next[to]!, next[from]!];
+    setManualProjectOrder(next);
+  };
+  return (
+    <>
+      <MenuItem disabled={index === 0} onClick={() => move(-1)}>
+        <ArrowUpIcon />{t("sidebar.moveUp")}
+      </MenuItem>
+      <MenuItem disabled={index === keys.length - 1} onClick={() => move(1)}>
+        <ArrowDownIcon />{t("sidebar.moveDown")}
+      </MenuItem>
+      {order.length > 0 && (
+        <MenuItem onClick={() => setManualProjectOrder([])}>
+          <RotateCcwIcon />{t("sidebar.resetOrder")}
+        </MenuItem>
+      )}
+    </>
+  );
+}
+
 function ProjectMenuItems({ project, onArchive, onRemove }: { project: Pick<Project, "path" | "name" | "exists" | "pinned" | "hidden">; onArchive: () => void; onRemove: () => void }) {
   const t = useT();
   const local = useIsLocalDesktop();
@@ -417,6 +453,7 @@ function ProjectMenuItems({ project, onArchive, onRemove }: { project: Pick<Proj
         {project.pinned ? <PinOffIcon /> : <PinIcon />}
         {project.pinned ? t("sidebar.unpin") : t("sidebar.pin")}
       </MenuItem>
+      <ProjectOrderItems path={project.path} />
       <MenuItem onClick={() => void actions.updateProject(project.path, { hidden: !project.hidden })}>
         {project.hidden ? <EyeIcon /> : <EyeOffIcon />}
         {project.hidden ? t("sidebar.unhide") : t("sidebar.hide")}
@@ -657,14 +694,7 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
 
 function HeadingRow({ row }: { row: Extract<SidebarRow, { kind: "heading" }> }) {
   const t = useT();
-  const label =
-    row.heading === "active"
-      ? t("sidebar.active")
-      : row.heading === "pinned"
-        ? t("thread.pinned")
-        : row.heading === "quick"
-          ? t("sidebar.quickChats")
-          : t("sidebar.projects");
+  const label = row.heading === "pinned" ? t("thread.pinned") : row.heading === "quick" ? t("sidebar.quickChats") : t("sidebar.projects");
   return (
     <div className="flex h-full items-end gap-2 px-(--sidebar-row-content-inset) pb-1 text-xs font-medium text-sidebar-muted-foreground">
       <span className="min-w-0 flex-1 truncate">{label}</span>
@@ -870,12 +900,7 @@ function MoreRow({ row, onToggle }: { row: Extract<SidebarRow, { kind: "more" }>
 
 function SectionRow({ row, onToggle }: { row: Extract<SidebarRow, { kind: "section" }>; onToggle: (group: SectionGroup, open: boolean) => void }) {
   const t = useT();
-  const title =
-    row.group === "older"
-      ? t("sidebar.olderProjects", { n: row.count })
-      : row.group === "archived"
-        ? `${t("sidebar.archived")} (${row.count})`
-        : t("sidebar.missingFolders", { n: row.count });
+  const title = t("sidebar.missingFolders", { n: row.count });
   return (
     <div className="pt-2">
       <button
@@ -929,7 +954,6 @@ function FilterMenu() {
     (scope === "verre" ? 1 : 0) +
     filters.agentIds.length +
     filters.sources.length +
-    (filters.showArchived ? 1 : 0) +
     (filters.showHidden ? 1 : 0) +
     (filters.showInternal ? 1 : 0);
   const toggle = <T extends string>(list: T[], value: T) => (list.includes(value) ? list.filter((v) => v !== value) : [...list, value]);
@@ -983,13 +1007,6 @@ function FilterMenu() {
           closeOnClick={false}
         >
           {t("sidebar.showInternal")}
-        </MenuCheckboxItem>
-        <MenuCheckboxItem
-          checked={filters.showArchived}
-          onCheckedChange={(checked) => actions.setFilters({ showArchived: checked })}
-          closeOnClick={false}
-        >
-          {t("sidebar.showArchived")}
         </MenuCheckboxItem>
         <MenuCheckboxItem
           checked={filters.showHidden}
@@ -1050,15 +1067,14 @@ export function SidebarContent() {
   const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
   const activeId = route.view === "thread" ? route.threadId : null;
   const openSummary = useStore((s) => (activeId ? s.open[activeId]?.summary : undefined));
-  const activityDays = usePrefs((s) => s.sidebarActivityDays);
   const hideDisabled = usePrefs((s) => s.hideDisabledAgentHistory);
   const scope = usePrefs((s) => s.sidebarScope);
-  const minute = Math.floor(now / 60_000);
   const [renaming, setRenaming] = useState<ThreadSummary | null>(null);
   const [deleting, setDeleting] = useState<ThreadSummary | null>(null);
 
   const filtering = filters.agentIds.length > 0 || filters.sources.length > 0;
   const scoped = scope === "verre";
+  const manualOrder = usePrefs((s) => s.manualProjectOrder);
   const sidebarOrder = usePrefs((s) => s.sidebarOrder);
 
   useEffect(() => {
@@ -1078,14 +1094,14 @@ export function SidebarContent() {
       .sort((a, b) => b.updatedAt - a.updatedAt);
     const disabled = (agentId: string) =>
       hideDisabled && settings?.agents[agentId]?.enabled === false && !filters.agentIds.includes(agentId);
-    const baseMatches = (thread: ThreadSummary) =>
+    const matches = (thread: ThreadSummary) =>
+      !thread.archived &&
       (scope === "all" || thread.source === "verre") &&
       (filters.agentIds.length === 0 || filters.agentIds.includes(thread.agentId)) &&
       (filters.sources.length === 0 || filters.sources.includes(thread.source)) &&
       (!thread.internal || filters.showInternal || filters.sources.includes("exec")) &&
       (!isCatalogStub(thread) || filters.showInternal) &&
       !disabled(thread.agentId);
-    const matches = (thread: ThreadSummary) => baseMatches(thread) && (filters.showArchived || !thread.archived);
 
     const knownByKey = new Map(projects.map((project) => [normalize(project.path), project]));
     const worktreeParent = new Map<string, { mainKey: string; label: string }>();
@@ -1128,25 +1144,12 @@ export function SidebarContent() {
     const quickKey = (key: string) => isQuickChatFolder(key, projects, app);
     const visiblePath = (key: string) => filters.showHidden || !hiddenPaths.has(key);
 
-    const attention = all.filter((thread) => isActiveRootThread(thread, filters, unreadCompleted)).sort(compareActive);
-    const attentionIds = new Set(attention.map((thread) => thread.id));
     const pinnedThreads = all.filter(
       (thread) =>
         thread.pinned &&
-        !thread.archived &&
-        !attentionIds.has(thread.id) &&
         matches(thread) &&
         visiblePath(worktreeParent.get(normalize(thread.cwd))?.mainKey ?? normalize(thread.cwd)),
     );
-    const archivedShelf = filters.showArchived
-      ? []
-      : all.filter(
-          (thread) =>
-            thread.archived &&
-            baseMatches(thread) &&
-            visiblePath(worktreeParent.get(normalize(thread.cwd))?.mainKey ?? normalize(thread.cwd)),
-        );
-
     const quick = [...byProject.entries()]
       .filter(([key]) => quickKey(key) && visiblePath(key))
       .flatMap(([, list]) => list)
@@ -1177,9 +1180,7 @@ export function SidebarContent() {
     const activeThread = activeId ? (threads[activeId] ?? openSummary) : undefined;
     const rawActiveKey = activeThread ? normalize(activeThread.cwd) : null;
     const activeKey = rawActiveKey ? (worktreeParent.get(rawActiveKey)?.mainKey ?? rawActiveKey) : null;
-    const cutoff = activityDays === 0 ? null : minute * 60_000 - activityDays * DAY;
     const workspaces: ProjectEntry[] = [];
-    const older: ProjectEntry[] = [];
     const missing: ProjectEntry[] = [];
     for (const project of shown) {
       const key = normalize(project.path);
@@ -1194,14 +1195,24 @@ export function SidebarContent() {
       if (entry.sticky) workspaces.push(entry);
       else if (!project.exists || isScratchOrTempPath(project.path)) {
         if (list.length > 0) missing.push(entry);
-      } else if ((list.length > 0 || manual) && (cutoff === null || latest === null || latest >= cutoff)) workspaces.push(entry);
-      else older.push(entry);
+      } else workspaces.push(entry);
     }
-    workspaces.sort((a, b) => Number(b.project.pinned) - Number(a.project.pinned) || b.latest - a.latest);
-    older.sort((a, b) => b.latest - a.latest);
+    if (manualOrder.length) {
+      const rank = new Map(manualOrder.map((key, index) => [key, index]));
+      workspaces.sort((a, b) => (rank.get(a.key) ?? rank.size) - (rank.get(b.key) ?? rank.size));
+    } else {
+      workspaces.sort((a, b) => Number(b.project.pinned) - Number(a.project.pinned) || b.latest - a.latest);
+    }
     missing.sort((a, b) => b.latest - a.latest);
-    return { workspaces, older, missing, other, quick, attention, pinnedThreads, archivedShelf, worktreeParent, suffixes, loaded };
-  }, [threads, projects, worktrees, unreadCompleted, filters, settings, app, hideDisabled, activityDays, minute, activeId, openSummary, scope, scoped]);
+    return { workspaces, missing, other, quick, pinnedThreads, worktreeParent, suffixes, loaded };
+  }, [threads, projects, worktrees, unreadCompleted, filters, settings, app, hideDisabled, activeId, openSummary, scope, scoped, manualOrder]);
+
+  useEffect(() => {
+    if (!manualOrder.length) return;
+    const next = new Set(manualOrder);
+    for (const entry of groups.workspaces) next.add(entry.key);
+    if (next.size > manualOrder.length) setManualProjectOrder([...next]);
+  }, [groups.workspaces, manualOrder]);
 
   const projectExpanded = useStore((s) => s.projectExpanded);
   const projectCursors = useStore((s) => s.projectCursors);
@@ -1230,7 +1241,7 @@ export function SidebarContent() {
     if (wanted.size === 0) return map;
     for (const thread of Object.values(threads)) {
       const parent = thread.parent?.threadId;
-      if (!parent || !wanted.has(parent)) continue;
+      if (thread.archived || !parent || !wanted.has(parent)) continue;
       const list = map.get(parent);
       if (list) list.push(thread);
       else map.set(parent, [thread]);
@@ -1239,12 +1250,13 @@ export function SidebarContent() {
     return map;
   }, [threads, childrenOpen]);
 
-  const rows = useMemo(() => {
+  const { rows, projectKeys } = useMemo(() => {
     const out: SidebarRow[] = [];
+    const projectKeys: string[] = [];
     const explicit = (path: string): boolean | undefined => projectExpanded[path] ?? projectExpanded[normalize(path)];
     const activeThread = activeId ? (threads[activeId] ?? openSummary) : undefined;
 
-    const pushThread = (thread: ThreadSummary, section: "active" | "pinned" | "quick" | "project" | "archived", context?: string) => {
+    const pushThread = (thread: ThreadSummary, section: "pinned" | "quick" | "project", context?: string) => {
       const inProject = section === "project";
       const open = thread.childCount > 0 && !!childrenOpen[thread.id];
       out.push({ kind: "thread", key: `${section}:${thread.id}`, thread, inProject, context, childrenOpen: open });
@@ -1255,13 +1267,6 @@ export function SidebarContent() {
       }
       for (const child of children) out.push({ kind: "thread", key: `c:${section}:${thread.id}:${child.id}`, thread: child, inProject, parentId: thread.id });
     };
-
-    if (groups.attention.length > 0) {
-      out.push({ kind: "heading", key: "h:active", heading: "active", count: groups.attention.length });
-      for (const thread of groups.attention) {
-        pushThread(thread, "active", isQuickChatFolder(thread.cwd, projects, app) ? t("sidebar.quickChats") : basename(thread.cwd) || undefined);
-      }
-    }
 
     if (groups.pinnedThreads.length > 0) {
       out.push({ kind: "heading", key: "h:pinned", heading: "pinned", count: groups.pinnedThreads.length });
@@ -1358,9 +1363,9 @@ export function SidebarContent() {
         entry.containsActive ||
         entry.list.some((thread) => thread.status === "running" || thread.status === "awaiting_input");
       const workspaces = groups.workspaces.filter(listed);
+      for (const entry of workspaces) projectKeys.push(entry.key);
       const fallback = workspaces.some(ruleExpanded) ? null : (workspaces[0]?.project.path ?? null);
       for (const entry of workspaces) add(entry, ruleExpanded(entry) || entry.project.path === fallback, groups.suffixes.get(entry.project.path));
-      section("older", groups.older.filter(listed), null);
       const otherEntry: ProjectEntry | null =
         groups.other.length > 0
           ? {
@@ -1397,21 +1402,8 @@ export function SidebarContent() {
       projectsSection();
       quickSection();
     }
-    if (groups.archivedShelf.length > 0) {
-      const open = groupsOpen.archived ?? groups.archivedShelf.some((thread) => thread.id === activeId);
-      out.push({ kind: "section", key: "section:archived", group: "archived", count: groups.archivedShelf.length, open });
-      if (open) {
-        const expanded = !!expandedMore["\u0000archived"];
-        const limit = expanded ? groups.archivedShelf.length : Math.max(PAGE * 2, groups.archivedShelf.findIndex((th) => th.id === activeId) + 1);
-        for (const thread of groups.archivedShelf.slice(0, limit)) {
-          pushThread(thread, "archived", isQuickChatFolder(thread.cwd, projects, app) ? t("sidebar.quickChats") : basename(thread.cwd) || undefined);
-        }
-        const hidden = groups.archivedShelf.length - Math.min(limit, groups.archivedShelf.length);
-        if (hidden > 0 || expanded) out.push({ kind: "more", key: "m:archived", path: "\u0000archived", hidden, remote: 0, expanded, flat: true });
-      }
-    }
     if (threadsCursor) out.push({ kind: "loadall", key: "loadall" });
-    return out;
+    return { rows: out, projectKeys };
   }, [
     groups,
     unreadCompleted,
@@ -1500,15 +1492,17 @@ export function SidebarContent() {
             </div>
           ) : null}
         </div>
-        <VirtualRows
-          rows={rows}
-          activeId={activeId}
-          now={now}
-          onToggleMore={toggleMore}
-          onToggleSection={toggleSection}
-          onToggleGroup={toggleGroup}
-          onToggleChildren={toggleChildren}
-        />
+        <ProjectKeys.Provider value={projectKeys}>
+          <VirtualRows
+            rows={rows}
+            activeId={activeId}
+            now={now}
+            onToggleMore={toggleMore}
+            onToggleSection={toggleSection}
+            onToggleGroup={toggleGroup}
+            onToggleChildren={toggleChildren}
+          />
+        </ProjectKeys.Provider>
         <footer className="flex shrink-0 items-center justify-between gap-2 px-2 pt-1 pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
           <div className="flex shrink-0 items-center gap-1">
             <Tip label={t("sidebar.settings")}>

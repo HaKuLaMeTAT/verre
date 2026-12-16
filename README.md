@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/EveningStudy/verre/releases"><strong>Download</strong></a> ·
+  <a href="https://github.com/EveningStudy/verre/releases"><strong>Upstream download</strong></a> ·
   <a href="docs/remote.md">Remote access</a> ·
   <a href="docs/ARCHITECTURE.md">Architecture</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
@@ -31,6 +31,15 @@
 </p>
 
 **Verre** (French for "glass") is a lightweight native UI for **22 built-in coding agents** — including **Claude Code**, **Codex**, **Cursor**, **Antigravity**, **Gemini CLI**, **DeepSeek Harness**, **Grok**, **GitHub Copilot**, **OpenCode**, **Cline**, **CodeBuddy / WorkBuddy**, **Kiro**, **Devin**, and **Pi** — plus any [Agent Client Protocol](https://agentclientprotocol.com) (ACP) tool, styled after [T3 Code](https://github.com/pingdotgg/t3code).
+
+## Windows fork R3
+
+Based on [Verre 0.7.2](https://github.com/EveningStudy/verre/tree/3245f8fea6781fd8d7920aa2e51dc846266db472). Upstream downloads omit these changes. See the [single-file build instructions](docs/windows-r3.md) or [简体中文](docs/readme/README.zh-CN.md).
+
+- **Project order.** Move a project up or down from its … menu to save the current order. Conversation updates then leave projects in place. New projects appear at the end. Restore recent activity sorting from the same menu.
+- **Sidebar and archives.** Older projects stay visible. The sidebar omits the in-progress and archived sections. In Settings → Threads → Archived, search loaded threads, load more, open a conversation or unarchive it.
+- **Composer and approvals.** Alt+Enter inserts a newline. Shift+Enter no longer does. Approved low-risk automatic reviews appear in collapsed execution details. Approval policy stays unchanged.
+- **Quick chats on Windows.** Codex creates separate `new-chat`, `new-chat-2` and subsequent folders under `%USERPROFILE%\Documents\Codex\YYYY-MM-DD`. DeepSeek Harness (DSH) shares `%USERPROFILE%\Documents\DeepSeek`. Existing threads and explicit project paths keep their working directories.
 
 ## Why Verre
 
@@ -82,7 +91,7 @@ Download desktop installers or the headless `verre` CLI from [Releases](https://
 - **macOS:** Apple Silicon & Intel `.dmg` / `.app`, plus `verre` CLI.
 - **Linux:** `.deb` and `.AppImage` (x86_64), plus a static `verre` CLI for x86_64 and ARM64 that also runs on Alpine and other musl systems.
 
-Verre keeps its data in `~/.verre`. Quick chats and voice models can move to another drive in **Settings → Storage**. To move the rest, or to remove it when uninstalling on Windows, see [Data folder](docs/desktop.md#data-folder).
+Verre keeps its data in `~/.verre`. Except for Codex and DeepSeek quick chats on Windows, quick chats and voice models can move to another drive in **Settings → Storage**. To move the rest, or to remove it when uninstalling on Windows, see [Data folder](docs/desktop.md#data-folder).
 
 Builds are signed for Verre's built-in updater, not yet with commercial OS code-signing certificates:
 

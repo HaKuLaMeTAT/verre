@@ -117,6 +117,7 @@ export interface PrefsData {
   /** `verre` limits the sidebar to threads started in Verre; search still covers everything. */
   sidebarScope?: SidebarScope;
   /** Which of Projects and Quick chats comes first in the sidebar. */
+  manualProjectOrder?: string[];
   sidebarOrder?: SidebarOrder;
   /** Explicit open (true) or closed (false) state of sidebar groups (older, missing, automated runs). */
   sidebarGroupsOpen?: Record<string, boolean>;
@@ -157,7 +158,7 @@ export interface PrefsData {
   recentHosts?: string[];
 }
 
-/** How Enter behaves in the composer. Shift+Enter always starts a new line. */
+/** How Enter behaves in the composer. Alt+Enter always starts a new line. */
 export type SendKeyPref = "enter" | "mod-enter-multiline" | "mod-enter";
 const SEND_KEY_PREFS: readonly SendKeyPref[] = ["enter", "mod-enter-multiline", "mod-enter"];
 
@@ -349,6 +350,7 @@ interface UiPrefs {
   hideDisabledAgentHistory: boolean;
   sidebarCollapsed: boolean;
   sidebarScope: SidebarScope;
+  manualProjectOrder: string[];
   sidebarOrder: SidebarOrder;
   sidebarGroupsOpen: Record<string, boolean>;
   sidebarWidth: number;
@@ -391,6 +393,7 @@ function derived(prefs: PrefsData): UiPrefs {
     hideDisabledAgentHistory: prefs.hideDisabledAgentHistory ?? true,
     sidebarCollapsed: prefs.sidebarCollapsed ?? false,
     sidebarScope: prefs.sidebarScope === "verre" ? "verre" : "all",
+    manualProjectOrder: Array.isArray(prefs.manualProjectOrder) ? prefs.manualProjectOrder.filter((key) => typeof key === "string") : [],
     sidebarOrder: prefs.sidebarOrder === "quickChats" ? "quickChats" : "projects",
     sidebarGroupsOpen: prefs.sidebarGroupsOpen && typeof prefs.sidebarGroupsOpen === "object" ? prefs.sidebarGroupsOpen : {},
     sidebarWidth: clampSidebarWidth(typeof prefs.sidebarWidth === "number" ? prefs.sidebarWidth : SIDEBAR_DEFAULT),
@@ -679,6 +682,11 @@ export function setSidebarCollapsed(sidebarCollapsed: boolean) {
 export function setSidebarScope(sidebarScope: SidebarScope) {
   savePrefs({ sidebarScope }, true);
   usePrefs.setState({ sidebarScope });
+}
+
+export function setManualProjectOrder(manualProjectOrder: string[]) {
+  savePrefs({ manualProjectOrder });
+  usePrefs.setState({ manualProjectOrder });
 }
 
 export function setSidebarOrder(sidebarOrder: SidebarOrder) {
