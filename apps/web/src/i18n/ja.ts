@@ -153,6 +153,7 @@ export const ja: Record<MessageKey, string> = {
   "item.launchFailed": "起動したコマンドが失敗しました",
   "item.inspect": "詳細 →",
   "group.worked": "実行 · {n} ステップ",
+  "group.approved": "自動承認 · {n} 件",
   "group.workedOne": "実行 · 1 ステップ",
   "group.read": "{n} 個のファイルを読み取り",
   "group.readOne": "1 個のファイルを読み取り",

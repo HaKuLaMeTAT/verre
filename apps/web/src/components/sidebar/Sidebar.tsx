@@ -1242,6 +1242,8 @@ export function SidebarContent() {
     for (const thread of Object.values(threads)) {
       const parent = thread.parent?.threadId;
       if (thread.archived || !parent || !wanted.has(parent)) continue;
+      // Internal search results can already be in the store before expansion.
+      if (thread.agentId === "codex" && thread.internal && thread.title === "Guardian review") continue;
       const list = map.get(parent);
       if (list) list.push(thread);
       else map.set(parent, [thread]);

@@ -151,6 +151,7 @@ export const en = {
   "item.launchFailed": "The command that started it failed",
   "item.inspect": "Inspect →",
   "group.worked": "Worked · {n} steps",
+  "group.approved": "Auto-approved · {n}",
   "group.workedOne": "Worked · 1 step",
   "group.read": "Read {n} files",
   "group.readOne": "Read 1 file",

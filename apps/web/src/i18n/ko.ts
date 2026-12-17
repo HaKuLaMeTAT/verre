@@ -153,6 +153,7 @@ export const ko: Record<MessageKey, string> = {
   "item.launchFailed": "시작한 명령이 실패했습니다",
   "item.inspect": "살펴보기 →",
   "group.worked": "작업 · {n}단계",
+  "group.approved": "자동 승인 · {n}건",
   "group.workedOne": "작업 · 1단계",
   "group.read": "파일 {n}개 읽음",
   "group.readOne": "파일 1개 읽음",

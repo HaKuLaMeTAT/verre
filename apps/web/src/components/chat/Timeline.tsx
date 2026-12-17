@@ -88,9 +88,9 @@ function isLogRow(item: Item) {
   );
 }
 
-function isLowRiskApproval(item: Item) {
-  return item.type === "notice" && item.level === "warning" &&
-    /^Automatic approval review approved \(risk: low, authorization: [^)]+\):/.test(item.text.trimStart());
+function isApprovedReview(item: Item) {
+  return item.type === "notice" && item.level !== "error" &&
+    /^Automatic approval review approved\s*\(risk:\s*(?:low|medium),\s*authorization:\s*[^)]+\)\s*:/i.test(item.text.trimStart());
 }
 
 function isStartupConfigNotice(text: string) {
@@ -160,7 +160,7 @@ function isFoldable(item: Item, preambles: Set<string>) {
     case "tool_call":
       return item.childThreadIds.length === 0;
     case "notice":
-      return item.level === "info" || isLowRiskApproval(item) || (item.level === "warning" && isStartupConfigNotice(item.text));
+      return item.level === "info" || isApprovedReview(item) || (item.level === "warning" && isStartupConfigNotice(item.text));
     case "request":
       return item.resolution !== null;
     default:
@@ -334,7 +334,7 @@ function ItemView({
     case "request":
       return <RequestItem item={item} threadId={threadId} />;
     case "notice":
-      return <NoticeRow item={item} />;
+      return <NoticeRow item={isApprovedReview(item) ? { ...item, level: "info" } : item} />;
     case "turn_end":
       return <TurnEnd item={item} answerText={answerText} isLast={isLastTurn} onFork={onFork} forkLabel={forkLabel} />;
   }
@@ -358,7 +358,9 @@ function workSummary(items: Item[], t: Translate): ReactNode[] {
     additions += stats.additions;
     deletions += stats.deletions;
   }
-  const parts: ReactNode[] = [plural(t, items.length, "group.workedOne", "group.worked")];
+  const steps = items.filter((item) => !isApprovedReview(item)).length;
+  if (!steps) return [t("group.approved", { n: items.length })];
+  const parts: ReactNode[] = [plural(t, steps, "group.workedOne", "group.worked")];
   const failure = failureSummary(items, t);
   if (failure) parts.push(failure);
   if (read) parts.push(plural(t, read, "group.readOne", "group.read"));
@@ -417,7 +419,7 @@ function GroupItems({ items, threadId }: { items: Item[]; threadId: string }) {
 function WorkGroup({ items, live, threadId }: { items: Item[]; live: boolean; threadId: string }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const approvalLast = isLowRiskApproval(items.at(-1)!);
+  const approvalLast = isApprovedReview(items.at(-1)!);
   const showCurrent = live && !approvalLast;
   useFindReveal(
     (itemId) => items.some((item, index) => item.id === itemId && (!showCurrent || index < items.length - 1)),
@@ -435,6 +437,7 @@ function WorkGroup({ items, live, threadId }: { items: Item[]; live: boolean; th
     const done = items.slice(0, -1);
     const current = items.at(-1)!;
     const failure = failureSummary(done, t);
+    const steps = done.filter((item) => !isApprovedReview(item)).length;
     return (
       <div data-work-group="live">
         <WorkLogRow
@@ -443,7 +446,7 @@ function WorkGroup({ items, live, threadId }: { items: Item[]; live: boolean; th
           onToggle={() => setOpen(!open)}
           label={
             <span className="text-secondary-label">
-              {plural(t, done.length, "group.completedOne", "group.completed")}
+              {steps ? plural(t, steps, "group.completedOne", "group.completed") : t("group.approved", { n: done.length })}
               {failure ? (
                 <>
                   <span className="text-muted-foreground/60"> · </span>

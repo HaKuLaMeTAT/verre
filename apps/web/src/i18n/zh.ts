@@ -153,6 +153,7 @@ export const zh: Record<MessageKey, string> = {
   "item.launchFailed": "启动它的命令失败了",
   "item.inspect": "查看 →",
   "group.worked": "已执行 {n} 步",
+  "group.approved": "自动审批通过 · {n} 次",
   "group.workedOne": "已执行 1 步",
   "group.read": "读取 {n} 个文件",
   "group.readOne": "读取 1 个文件",

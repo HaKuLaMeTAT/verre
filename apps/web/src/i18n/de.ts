@@ -153,6 +153,7 @@ export const de: Record<MessageKey, string> = {
   "item.launchFailed": "Der startende Befehl ist fehlgeschlagen",
   "item.inspect": "Prüfen →",
   "group.worked": "Gearbeitet · {n} Schritte",
+  "group.approved": "Automatisch genehmigt · {n}",
   "group.workedOne": "Gearbeitet · 1 Schritt",
   "group.read": "{n} Dateien gelesen",
   "group.readOne": "1 Datei gelesen",

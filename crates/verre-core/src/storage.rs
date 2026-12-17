@@ -48,8 +48,11 @@ CREATE INDEX IF NOT EXISTS message_items_thread ON message_items(thread);
 CREATE TABLE IF NOT EXISTS thread_options (thread TEXT PRIMARY KEY, options TEXT NOT NULL);
 ";
 
+// The index retains the internal flag but not the guardian subtype. Match both
+// the flag and title for child counts and lists, leaving ordinary chats intact.
 const SUMMARY: &str = "coalesce((SELECT json_set(summary,'$.archived',json(iif(t.archived,'true','false'))) FROM attached WHERE id=t.id),t.summary), l.data,
-    (SELECT count(*) FROM links WHERE parent=t.id), t.internal";
+    (SELECT count(*) FROM links x JOIN threads c ON c.id=x.child WHERE x.parent=t.id
+     AND NOT (c.agent='codex' AND c.internal=1 AND c.summary->>'title'='Guardian review')), t.internal";
 const JOIN: &str = "threads t LEFT JOIN links l ON l.child=t.id";
 const VISIBLE_HISTORY: &str = "NOT (t.agent='codex' AND (t.source='cloud'
     OR coalesce(t.summary->>'origin','') IN
@@ -315,6 +318,8 @@ impl Index {
                AND (t.internal=0 OR f.v->>'include_internal' OR f.v->>'parent' IS NOT NULL
                     OR 'exec' IN (SELECT value FROM json_each(f.v,'$.sources')))
                AND {VISIBLE_HISTORY}
+               AND (f.v->>'parent' IS NULL OR NOT
+                    (t.agent='codex' AND t.internal=1 AND t.summary->>'title'='Guardian review'))
                AND (NOT {CATALOG_STUB} OR f.v->>'include_internal')
                AND (CASE WHEN f.v->>'parent' IS NOT NULL THEN l.parent=f.v->>'parent'
                     ELSE f.v->>'children' OR l.parent IS NULL END)
@@ -333,7 +338,7 @@ impl Index {
         let conn = self.reader();
         let mut stmt = conn
             .prepare_cached(&format!(
-                "SELECT json_set(a.summary,'$.archived',json(iif(t.archived,'true','false'))), l.data, (SELECT count(*) FROM links WHERE parent=t.id), t.internal
+                "SELECT {SUMMARY}
                  FROM attached a CROSS JOIN threads t ON t.id=a.id LEFT JOIN links l ON l.child=t.id
                  WHERE l.parent IS NULL AND {VISIBLE_HISTORY}
                    AND (a.summary->>'status' IN ('running','awaiting_input')
