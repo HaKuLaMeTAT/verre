@@ -132,24 +132,26 @@ fn directories(path: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(result)
 }
 
+fn log_version(path: &Path) -> Option<u32> {
+    let name = path.file_name()?.to_str()?;
+    let name = name.strip_suffix(".zstd").unwrap_or(name);
+    if name == "session.jsonl" {
+        return Some(0);
+    }
+    name.strip_prefix("session.v")?
+        .strip_suffix(".jsonl")?
+        .parse()
+        .ok()
+}
+
 fn latest_log(dir: &Path) -> io::Result<Option<PathBuf>> {
     let mut latest = None;
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        let Some(version) = log_version(&path) else {
             continue;
         };
-        let compressed = name.ends_with(".zstd");
-        let name = name.strip_suffix(".zstd").unwrap_or(name);
-        let Some(version) = name
-            .strip_prefix("session.v")
-            .and_then(|name| name.strip_suffix(".jsonl"))
-        else {
-            continue;
-        };
-        let Ok(version) = version.parse::<u32>() else {
-            continue;
-        };
+        let compressed = path.extension().is_some_and(|ext| ext == "zstd");
         if safe_metadata(&path)?.is_some_and(|metadata| metadata.is_file())
             && latest
                 .as_ref()
@@ -159,7 +161,7 @@ fn latest_log(dir: &Path) -> io::Result<Option<PathBuf>> {
         }
     }
     match latest {
-        Some(((4, _), path)) => Ok(Some(path)),
+        Some(((0 | 3 | 4, _), path)) => Ok(Some(path)),
         Some(_) => {
             verre_agent_api::drift::report(
                 "deepseek",
@@ -252,7 +254,12 @@ fn parse(path: &Path, id: &str, items: bool) -> io::Result<(SessionRecord, Trans
         Row::Event(header) => header,
         _ => return Err(io::Error::other("Invalid DSH session header")),
     };
-    if header["type"] != "session" || header["version"] != 4 || header["id"] != id {
+    let version = log_version(path);
+    if header["type"] != "session"
+        || !matches!(version, Some(0 | 3 | 4))
+        || header["version"].as_u64() != version.map(u64::from)
+        || header["id"] != id
+    {
         verre_agent_api::drift::report(
             "deepseek",
             "DSH history header",
@@ -275,6 +282,7 @@ fn parse(path: &Path, id: &str, items: bool) -> io::Result<(SessionRecord, Trans
     let mut updated = None;
     let mut sequence = 0;
     let mut incomplete = false;
+    let mut setup_only = matches!(version, Some(0 | 3));
     loop {
         let row = match row(&mut reader, &mut line, MAX_LINE) {
             Ok(Row::Event(row)) => row,
@@ -292,7 +300,12 @@ fn parse(path: &Path, id: &str, items: bool) -> io::Result<(SessionRecord, Trans
         let data = &row["data"];
         let ts = row["time"].as_i64().or_else(|| row["timestamp"].as_i64());
         updated = updated.max(ts);
-        match row["type"].as_str() {
+        let event = row["type"].as_str();
+        setup_only &= matches!(
+            event,
+            Some("permission/preset" | "sandbox/mode" | "approval/policy")
+        );
+        match event {
             Some("session/title") => {
                 if let Some(title) = data["title"]
                     .as_str()
@@ -346,6 +359,10 @@ fn parse(path: &Path, id: &str, items: bool) -> io::Result<(SessionRecord, Trans
             Some(kind) if items => timeline.event(kind, data, ts, sequence),
             _ => {}
         }
+    }
+    // Only hide complete legacy logs containing nothing but startup settings.
+    if setup_only && !incomplete && reader.limit() > 0 {
+        record.internal = true;
     }
     if items && (incomplete || reader.limit() == 0) {
         timeline
@@ -479,19 +496,12 @@ impl Timeline {
             }
             "tool/result" => {
                 let message = &data["message"];
-                if let Some(index) = message["toolCallId"]
-                    .as_str()
-                    .and_then(|id| self.items.get(&format!("tool:{id}")))
-                {
-                    if let ItemKind::ToolCall(tool) = &mut self.transcript.items[*index].kind {
-                        tool.status = if message["isError"] == true {
-                            ToolStatus::Failed
-                        } else {
-                            ToolStatus::Completed
-                        };
-                        tool.content = text_parts(&message["content"], "text")
-                            .map(|text| ToolContent::Text { text: text.into() })
-                            .collect();
+                if message["toolCallId"].is_string() {
+                    self.tool_result(message);
+                } else if let Some(parts) = message["content"].as_array() {
+                    // Older DSH logs wrap results in tool-result content blocks.
+                    for part in parts.iter().filter(|part| part["type"] == "tool-result") {
+                        self.tool_result(part);
                     }
                 }
             }
@@ -529,6 +539,24 @@ impl Timeline {
         }
     }
 
+    fn tool_result(&mut self, message: &Value) {
+        if let Some(index) = message["toolCallId"]
+            .as_str()
+            .and_then(|id| self.items.get(&format!("tool:{id}")))
+        {
+            if let ItemKind::ToolCall(tool) = &mut self.transcript.items[*index].kind {
+                tool.status = if message["isError"] == true {
+                    ToolStatus::Failed
+                } else {
+                    ToolStatus::Completed
+                };
+                tool.content = text_parts(&message["content"], "text")
+                    .map(|text| ToolContent::Text { text: text.into() })
+                    .collect();
+            }
+        }
+    }
+
     fn message(
         &mut self,
         message: &Value,
@@ -560,5 +588,56 @@ impl Timeline {
             self.items.insert(id, self.transcript.items.len());
             self.transcript.items.push(item);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn deepseek_legacy_history_and_version_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "session-00000000-0000-4000-8000-000000000009";
+        let header = |version: u32| {
+            format!("{}\n", json!({"type":"session","version":version,"id":id,"createdAt":10}))
+        };
+        let plain = dir.path().join("session.jsonl");
+        fs::write(&plain, header(0)).unwrap();
+        assert!(parse(&plain, id, false).unwrap().0.internal);
+        let rows = [
+            json!({"type":"user/message","time":20,"data":{"source":{"kind":"user"},"content":[{"type":"text","text":"First question"}]}}),
+            json!({"type":"tool/call","time":21,"data":{"callId":"a","name":"read"}}),
+            json!({"type":"tool/result","time":22,"data":{"message":{"content":[{"type":"tool-result","toolCallId":"a","isError":false,"content":[{"type":"text","text":"ok"}]}]}}}),
+            json!({"type":"assistant/message","time":23,"data":{"message":{"content":[{"type":"text","text":"Answer"}]}}}),
+        ];
+        let events: String = rows.iter().map(|row| format!("{row}\n")).collect();
+        fs::write(&plain, header(0) + &events).unwrap();
+        assert_eq!(latest_log(dir.path()).unwrap().unwrap(), plain);
+        assert_eq!(record(&plain, id).unwrap().title, "First question");
+        let v3 = dir.path().join("session.v3.jsonl.zstd");
+        let title = json!({"type":"session/title","time":24,"data":{"title":"Saved name"}});
+        let log = header(3) + &events + &format!("{title}\n");
+        fs::write(&v3, zstd::encode_all(log.as_bytes(), 1).unwrap()).unwrap();
+        assert_eq!(latest_log(dir.path()).unwrap().unwrap(), v3);
+        let (record, transcript) = parse(&v3, id, true).unwrap();
+        assert_eq!(record.title, "Saved name");
+        assert_eq!(record.updated_at, 24);
+        assert!(!record.internal);
+        assert_eq!(transcript.items.len(), 3);
+        let ItemKind::ToolCall(tool) = &transcript.items[1].kind else {
+            panic!("missing tool call");
+        };
+        assert!(matches!(tool.status, ToolStatus::Completed));
+        assert!(matches!(&tool.content[0], ToolContent::Text { text } if text == "ok"));
+        let v4 = dir.path().join("session.v4.jsonl");
+        fs::write(&v4, header(4)).unwrap();
+        assert_eq!(latest_log(dir.path()).unwrap().unwrap(), v4);
+        assert!(parse(&v4, "other", true).is_err());
+        fs::write(&v4, header(3)).unwrap();
+        assert!(parse(&v4, id, true).is_err());
+        fs::write(dir.path().join("session.v5.jsonl"), header(5)).unwrap();
+        assert!(latest_log(dir.path()).unwrap().is_none());
     }
 }
