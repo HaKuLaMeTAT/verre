@@ -70,7 +70,7 @@ function resolveWorkingStart(threadId: string, turnKey: string, seedTs: number |
   const existing = activeRunStarts.get(threadId);
   if (existing && existing.turnKey === turnKey) return existing.startedAt;
   const now = Date.now();
-  const startedAt = !remote && seedTs !== null && Math.abs(now - seedTs) < 3_600_000 ? Math.min(now, seedTs) : now;
+  const startedAt = !remote && seedTs !== null && seedTs > 0 ? Math.min(now, seedTs) : now;
   activeRunStarts.set(threadId, { turnKey, startedAt });
   return startedAt;
 }
@@ -497,11 +497,18 @@ function WorkGroup({ items, live, threadId }: { items: Item[]; live: boolean; th
   );
 }
 
-function WorkingRow({ threadId, turnKey, seedTs }: { threadId: string; turnKey: string; seedTs: number | null }) {
-  const t = useT();
+function WorkingRow({ threadId, turnKey, seedTs, visible = true }: {
+  threadId: string; turnKey: string; seedTs: number | null; visible?: boolean;
+}) {
   const remote = useStore((s) => !!s.app?.remoteClient);
-  const now = useNow(1000);
   const [startedAt] = useState(() => resolveWorkingStart(threadId, turnKey, seedTs, remote));
+  // Start the clock even when a tool is visible, without ticking a hidden label.
+  return visible ? <WorkingLabel startedAt={startedAt} /> : null;
+}
+
+function WorkingLabel({ startedAt }: { startedAt: number }) {
+  const t = useT();
+  const now = useNow(1000);
   const elapsed = formatDuration(Math.max(0, now - startedAt));
   return (
     <div className="mt-2">
@@ -566,12 +573,21 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
         break;
       }
     }
-    const tail = items.slice(lastEndIdx + 1);
-    const firstUser = tail.find((entry) => entry.type === "user_message");
+    // History can omit turn ends. A steer belongs to the same turn as its opener.
+    let opener = -1;
+    for (let index = items.length - 1; index > lastEndIdx; index -= 1) {
+      const entry = items[index]!;
+      if (entry.type !== "user_message") continue;
+      if (opener >= 0 && entry.turnId !== items[opener]!.turnId) break;
+      opener = index;
+      if (!entry.turnId) break;
+    }
+    const user = items[opener];
+    // The local message id stays stable while Codex assigns its native turn id.
     return {
-      turnKey: lastEndIdx >= 0 ? items[lastEndIdx]!.id : "init",
-      seedTs: firstUser?.ts ?? null,
-      hasVisibleLive: tail.some(isUnsettled),
+      turnKey: user ? `user:${user.id}` : `after:${items[lastEndIdx]?.id ?? "init"}`,
+      seedTs: user?.ts ?? null,
+      hasVisibleLive: items.slice(opener >= 0 ? opener : lastEndIdx + 1).some(isUnsettled),
     };
   }, [items]);
 
@@ -621,7 +637,7 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
           );
         })}
       </UnobservedCallsContext>
-      {showWorkingRow ? <WorkingRow key={`${threadId}:${turnKey}`} threadId={threadId} turnKey={turnKey} seedTs={seedTs} /> : null}
+      {running ? <WorkingRow visible={showWorkingRow} key={`${threadId}:${turnKey}`} threadId={threadId} turnKey={turnKey} seedTs={seedTs} /> : null}
       {historyEdit?.kind === "edit" ? (
         <EditDialog threadId={threadId} edit={historyEdit} onClose={() => setHistoryEdit(null)} />
       ) : historyEdit?.kind === "rewind" ? (

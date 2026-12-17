@@ -272,14 +272,26 @@ pub(crate) fn record(thread: &Value) -> Option<SessionRecord> {
     Some(record.classify("codex"))
 }
 
+pub(crate) fn active_turn_start(turn: &Value) -> Option<i64> {
+    if turn["status"] == "inProgress" {
+        millis(&turn["startedAt"])
+    } else {
+        None
+    }
+}
+
 pub(crate) fn transcript(thread: &Value) -> Transcript {
     let mut items = Vec::new();
     for turn in array(&thread["turns"]) {
         let Some(id) = turn["id"].as_str() else {
             continue;
         };
+        let mut start = active_turn_start(turn);
         for raw in array(&turn["items"]) {
-            if let Some(item) = item(raw, Some(id), false) {
+            if let Some(mut item) = item(raw, Some(id), false) {
+                if matches!(item.kind, ItemKind::UserMessage { .. }) {
+                    item.ts = start.take().or(item.ts);
+                }
                 items.push(item);
             }
         }
@@ -999,6 +1011,23 @@ mod tests {
             level("guardianWarning", "Blocked shell action"),
             NoticeLevel::Warning
         );
+    }
+
+    #[test]
+    fn active_turn_clock_uses_native_start_only_for_the_opener() {
+        let thread = json!({"turns":[
+            {"id":"old","status":"completed","startedAt":10,"items":[
+                {"type":"userMessage","id":"old-user","startedAtMs":11000,"content":[]}
+            ]},
+            {"id":"new","status":"inProgress","startedAt":2000,"items":[
+                {"type":"userMessage","id":"opener","content":[]},
+                {"type":"userMessage","id":"steer","startedAtMs":2005000,"content":[]}
+            ]}
+        ]});
+        let items = transcript(&thread).items;
+        assert_eq!(items[0].ts, Some(11000));
+        assert_eq!(items[2].ts, Some(2000000));
+        assert_eq!(items[3].ts, Some(2005000));
     }
 
     #[test]

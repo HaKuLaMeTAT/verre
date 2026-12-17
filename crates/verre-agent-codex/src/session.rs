@@ -180,6 +180,7 @@ impl Live {
                     if let Some(id) = string(turn, "id") {
                         if !state.closed && state.pending_users.contains(&local_user.id) {
                             local_user.turn_id = Some(id.clone());
+                            local_user.ts = mapping::active_turn_start(turn);
                             live.emit(SessionEvent::Item(local_user));
                         }
                         if !state.closed

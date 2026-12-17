@@ -963,12 +963,16 @@ impl App {
                 }),
             )
             .await?;
+            let mut start = mapping::active_turn_start(&turn);
             for entry in entries {
                 if let Some(mut item) = mapping::item(&entry["item"], Some(turn_id), false) {
                     item.ts = entry["startedAtMs"]
                         .as_i64()
                         .or_else(|| entry["completedAtMs"].as_i64())
                         .or(item.ts);
+                    if matches!(item.kind, ItemKind::UserMessage { .. }) {
+                        item.ts = start.take().or(item.ts);
+                    }
                     transcript.items.push(item);
                 }
             }
