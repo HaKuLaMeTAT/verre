@@ -581,7 +581,11 @@ export function Composer(props: ComposerProps) {
   const showLimits = usePrefs((s) => s.composerShowLimits);
   const limits = useMemo(() => rateLimitSource(props.usage, props.agent), [props.usage, props.agent]);
   const contextVisible = showContext && !!contextUsed && contextUsed > 0 && !!contextWindow && contextWindow > 0;
+  const totalCache = cacheStats(props.usage?.total);
+  const lastCache = cacheStats(props.usage?.lastTurn);
+  const cacheVisible = showContext && (totalCache || lastCache);
   const limitsVisible = showLimits && limits.limits.length > 0;
+  const showUsage = cacheVisible || contextVisible || limitsVisible;
   const canMention = Boolean(props.cwd) && !props.readOnly;
   const canCommand = props.commands.length > 0 && !props.readOnly;
 
@@ -984,11 +988,12 @@ export function Composer(props: ComposerProps) {
           </div>
         </div>
       </div>
-      {props.below || contextVisible || limitsVisible ? (
+      {props.below || showUsage ? (
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 pt-1.5 text-muted-foreground">
           <div className="flex min-w-0 items-center gap-1">{props.below}</div>
-          {contextVisible || limitsVisible ? (
-            <div className="ms-auto flex min-w-0 items-center gap-0.5">
+          {showUsage ? (
+            <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-0.5">
+              {cacheVisible ? <CacheHitRate total={totalCache} last={lastCache} /> : null}
               {contextVisible ? <ContextMeter used={contextUsed!} window={contextWindow!} /> : null}
               {limitsVisible ? <RateLimitBadge source={limits} /> : null}
             </div>
@@ -1004,6 +1009,51 @@ const stopIcon = (
     <rect x="2" y="2" width="8" height="8" rx="1.5" />
   </svg>
 );
+
+function cacheStats(usage: ThreadUsage["total"] | undefined) {
+  const { input, cachedInput: cached } = usage ?? {};
+  if (input == null || input <= 0 || cached == null || cached < 0 || cached > input) return null;
+  const rounded = ((cached / input) * 100).toFixed(2);
+  const percent = cached < input && rounded === "100.00" ? ">99.99" : cached > 0 && rounded === "0.00" ? "<0.01" : rounded;
+  return { input, cached, missed: input - cached, rate: percent + "%" };
+}
+
+type CacheStats = ReturnType<typeof cacheStats>;
+
+function CacheHitRate({ total, last }: { total: CacheStats; last: CacheStats }) {
+  const t = useT();
+  const label = t("composer.cacheHit");
+  const section = (title: string, stats: CacheStats) => (
+    <div className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 tabular-nums">
+      <span className="font-medium">{title}</span>
+      <span className="text-end font-medium">{stats?.rate ?? t("composer.unavailable")}</span>
+      {stats ? (
+        <>
+          <span className="text-muted-foreground">{t("composer.cacheTokens")}</span>
+          <span className="text-end">{stats.input.toLocaleString()}</span>
+          <span className="text-muted-foreground">{label}</span>
+          <span className="text-end">{stats.cached.toLocaleString()}</span>
+          <span className="text-muted-foreground">{t("composer.cacheMiss")}</span>
+          <span className="text-end">{stats.missed.toLocaleString()}</span>
+        </>
+      ) : null}
+    </div>
+  );
+  const details = (
+    <div className="flex flex-col gap-2 text-foreground">
+      {section(t("composer.cacheSession"), total)}
+      {section(t("composer.cacheLast"), last)}
+    </div>
+  );
+  return (
+    <Tip label={details}>
+      <span role="img" tabIndex={0} aria-label={`${label} ${t("composer.cacheSession")} ${total?.rate ?? t("composer.unavailable")}`} className={usageChipClass}>
+        <span className="text-muted-foreground">{label}</span>
+        <span className={usageValueClass(null)}>{total?.rate ?? "—"}</span>
+      </span>
+    </Tip>
+  );
+}
 
 function ContextMeter({ used, window }: { used: number; window: number }) {
   const t = useT();
