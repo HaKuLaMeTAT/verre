@@ -93,12 +93,18 @@ function isApprovedReview(item: Item) {
     /^Automatic approval review approved\s*\(risk:\s*(?:low|medium),\s*authorization:\s*[^)]+\)\s*:/i.test(item.text.trimStart());
 }
 
-function isStartupConfigNotice(text: string) {
-  return (
-    text.includes("unrecognized configuration setting") ||
-    text.includes("Under-development features enabled:") ||
-    text.includes("suppress_unstable_features_warning")
-  );
+// Only suppress the standard banner. Extra diagnostics and error-level notices must stay visible.
+function isFeatureBanner(item: Item) {
+  if (item.type !== "notice" || item.level === "error") return false;
+  const text = item.text.trim();
+  const banner = /^Under-development features enabled: [\w-]+(?:,\s*[\w-]+)*\.?(?: |$)/.exec(text);
+  if (!banner) return false;
+  const suffix = text.slice(banner[0].length);
+  return !suffix || /^Under-development features are incomplete and may behave unpredictably\.(?: To suppress this warning, set `suppress_unstable_features_warning = true` in [^\r\n]+config\.toml\.?)?$/.test(suffix);
+}
+
+function isConfigWarning(item: ItemOf<"notice">) {
+  return item.level === "info" && /unrecognized configuration setting|suppress_unstable_features_warning|Under-development features enabled:/i.test(item.text);
 }
 
 /**
@@ -160,7 +166,7 @@ function isFoldable(item: Item, preambles: Set<string>) {
     case "tool_call":
       return item.childThreadIds.length === 0;
     case "notice":
-      return item.level === "info" || isApprovedReview(item) || (item.level === "warning" && isStartupConfigNotice(item.text));
+      return (item.level === "info" && !isConfigWarning(item)) || isApprovedReview(item);
     case "request":
       return item.resolution !== null;
     default:
@@ -276,6 +282,7 @@ function buildRows(items: Item[], running: boolean, dockRequests: boolean): RowM
     (item) =>
       (item.type !== "agent_message" || item.streaming || item.text.trim() !== "") &&
       (item.type !== "reasoning" || item.streaming || item.text.trim() !== "") &&
+      !isFeatureBanner(item) &&
       !(dockRequests && isPendingRequest(item)),
   );
   const preambles = foldedPreambleIds(visibleItems, running);
@@ -334,6 +341,7 @@ function ItemView({
     case "request":
       return <RequestItem item={item} threadId={threadId} />;
     case "notice":
+      if (isConfigWarning(item)) return <NoticeRow item={{ ...item, level: "warning" }} />;
       return <NoticeRow item={isApprovedReview(item) ? { ...item, level: "info" } : item} />;
     case "turn_end":
       return <TurnEnd item={item} answerText={answerText} isLast={isLastTurn} onFork={onFork} forkLabel={forkLabel} />;
