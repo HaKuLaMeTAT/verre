@@ -853,7 +853,12 @@ fn threads_started_under_the_former_name_still_count_as_verre() {
 }
 impl App {
     async fn start(mut spawn: SpawnSpec) -> Result<Arc<Self>> {
-        spawn.args.insert(0, "app-server".into());
+        // Expose native questions in default mode only for this Verre-managed server.
+        spawn.args.splice(0..0, [
+            "app-server".into(),
+            "-c".into(),
+            "features.default_mode_request_user_input=true".into(),
+        ]);
         let log = WireLog::default().multiplexed().with_filter(|text| {
             if !text.contains("\"userCode\"") && !text.contains("\"authUrl\"") {
                 return true;

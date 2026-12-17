@@ -34,7 +34,7 @@ import { cn, copyText } from "~/lib/utils";
 import { actions, useStore } from "~/state/store";
 import { AgentIcon } from "../AgentIcon";
 import { Button } from "../ui/button";
-import { Tip } from "../ui/overlay";
+import { Dialog, DialogPopup, DialogTitle, Tip } from "../ui/overlay";
 import { Kbd, Spinner } from "../ui/primitives";
 import { ChildOutcome, exitCodeOf } from "./ChildOutcome";
 import { Markdown } from "./Markdown";
@@ -475,7 +475,7 @@ function resolutionLabel(item: ItemOf<"request">, t: Translate) {
   return t("request.chosen", { label: option ? permissionLabel(option, t) : resolution.optionId });
 }
 
-export const RequestItem = memo(function RequestItem({ item, threadId }: { item: ItemOf<"request">; threadId: string }) {
+export const RequestItem = memo(function RequestItem({ item, threadId, popup }: { item: ItemOf<"request">; threadId: string; popup?: boolean }) {
   const t = useT();
   if (item.resolution) {
     const rejected =
@@ -497,6 +497,9 @@ export const RequestItem = memo(function RequestItem({ item, threadId }: { item:
     );
   }
   const body = item.body;
+  if (popup && body.type === "questions") {
+    return <QuestionsForm item={item} questions={body.questions} threadId={threadId} popup />;
+  }
   const primary = body.type === "permission" ? body.options.findIndex((option) => option.kind === "allow_once") : -1;
   const select = (optionId: string) => void actions.respond(threadId, item.requestId, { type: "selected", optionId });
   return (
@@ -548,7 +551,11 @@ export const RequestItem = memo(function RequestItem({ item, threadId }: { item:
   );
 });
 
-function QuestionsForm({ item, questions, threadId }: { item: ItemOf<"request">; questions: Question[]; threadId: string }) {
+function QuestionsForm({ item, questions, threadId, popup = false }: {
+  item: ItemOf<"request">; questions: Question[]; threadId: string; popup?: boolean;
+}) {
+  const [open, setOpen] = useState(true);
+  const [sending, setSending] = useState(false);
   const t = useT();
   const [answers, setAnswers] = useState<Record<string, string[]>>({});
   const [free, setFree] = useState<Record<string, string>>({});
@@ -556,19 +563,22 @@ function QuestionsForm({ item, questions, threadId }: { item: ItemOf<"request">;
   const toggle = (question: Question, label: string) => {
     const current = answers[question.id] ?? [];
     const next = question.multiSelect ? (current.includes(label) ? current.filter((l) => l !== label) : [...current, label]) : [label];
+    if (!question.multiSelect) setFree({ ...free, [question.id]: "" });
     setAnswers({ ...answers, [question.id]: next });
   };
-  return (
+  const form = (
     <form
-      className="flex flex-col gap-4 px-3.5 pt-3 pb-3 ps-10"
+      className={cn("flex flex-col gap-4", !popup && "px-3.5 pt-3 pb-3 ps-10")}
       onSubmit={(event) => {
         event.preventDefault();
+        if (!complete || sending) return;
         const result: Record<string, string[]> = {};
         for (const question of questions) {
           const text = (free[question.id] ?? "").trim();
           result[question.id] = [...(answers[question.id] ?? []), ...(text ? [text] : [])];
         }
-        void actions.respond(threadId, item.requestId, { type: "answered", answers: result });
+        setSending(true);
+        void actions.respond(threadId, item.requestId, { type: "answered", answers: result }).finally(() => setSending(false));
       }}
     >
       {questions.map((question) => (
@@ -577,7 +587,7 @@ function QuestionsForm({ item, questions, threadId }: { item: ItemOf<"request">;
             {question.header ? <span className="me-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">{question.header}</span> : null}
             <span className="text-foreground">{question.text}</span>
           </legend>
-          <div className="flex flex-wrap gap-1.5">
+          <div className={popup ? "grid gap-2" : "flex flex-wrap gap-1.5"}>
             {question.choices.map((choice) => {
               const selected = answers[question.id]?.includes(choice.label) ?? false;
               return (
@@ -607,22 +617,48 @@ function QuestionsForm({ item, questions, threadId }: { item: ItemOf<"request">;
           {question.allowFreeText ? (
             <input
               value={free[question.id] ?? ""}
-              onChange={(event) => setFree({ ...free, [question.id]: event.target.value })}
+              onChange={(event) => {
+                if (!question.multiSelect && event.target.value.trim()) setAnswers({ ...answers, [question.id]: [] });
+                setFree({ ...free, [question.id]: event.target.value });
+              }}
               placeholder={t("request.otherPlaceholder")}
               className="h-8 w-full max-w-sm rounded-md border border-input bg-background/70 px-2.5 text-sm outline-none placeholder:text-placeholder focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/24"
             />
           ) : null}
         </fieldset>
       ))}
-      <div className="flex gap-2">
-        <Button size="sm" type="submit" disabled={!complete}>
+      <div className={cn("flex gap-2", popup && "justify-end border-t pt-3")}>
+        <Button size="sm" type="submit" disabled={!complete || sending}>
           {t("request.submit")}
         </Button>
-        <Button size="sm" type="button" variant="ghost-muted" onClick={() => void actions.respond(threadId, item.requestId, { type: "cancelled" })}>
+        <Button size="sm" type="button" variant="ghost-muted" disabled={sending} onClick={() => void actions.respond(threadId, item.requestId, { type: "cancelled" })}>
           {t("request.dismiss")}
         </Button>
       </div>
     </form>
+  );
+  if (!popup) return form;
+  // Closing the dialog only hides it. Keep drafts until the request resolves.
+  return (
+    <>
+      <Button className="w-full justify-start" variant="outline" onClick={() => setOpen(true)}>
+        <ShieldQuestionIcon className="size-4 shrink-0 text-primary" />
+        <span className="shrink-0">{t("request.waiting")}</span>
+        <span className="truncate text-muted-foreground">{questions[0]?.text}</span>
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogPopup className="max-h-[85dvh] w-[min(34rem,calc(100vw-2rem))] max-w-none">
+          <DialogTitle className="flex items-center gap-2 border-b px-5 py-4 pe-12 text-base">
+            <ShieldQuestionIcon className="size-5 text-primary" />
+            {t("request.waiting")}
+          </DialogTitle>
+          <div className="min-h-0 overflow-y-auto p-5 [overflow-wrap:anywhere]">
+            {item.detail ? <p className="mb-3 whitespace-pre-wrap text-sm">{item.detail}</p> : null}
+            {form}
+          </div>
+        </DialogPopup>
+      </Dialog>
+    </>
   );
 }
 

@@ -188,13 +188,14 @@ export function ThreadView({ threadId }: { threadId: string }) {
 function DockedRequests({ thread }: { thread: OpenThread }) {
   const pending = useMemo(() => thread.items.filter(isPendingRequest), [thread.items]);
   const threadId = thread.summary.id;
+  const firstQuestion = pending.find((item) => item.body.type === "questions" && item.body.questions.length > 0 && item.title !== "MCP server request");
 
   if (pending.length === 0) return null;
   return (
     <div className="mx-auto mb-2 flex max-h-[45vh] w-full max-w-(--chat-content-max-width) flex-col gap-2 overflow-y-auto">
       {pending.map((item) => (
-        <div key={item.id} data-item-id={item.id} data-docked-request>
-          <RequestItem item={item} threadId={threadId} />
+        <div key={JSON.stringify([threadId, item.id])} data-item-id={item.id} data-docked-request>
+          <RequestItem item={item} threadId={threadId} popup={item === firstQuestion} />
         </div>
       ))}
     </div>

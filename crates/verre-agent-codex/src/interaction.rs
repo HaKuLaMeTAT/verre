@@ -500,6 +500,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_questions_accept_one_answer_per_id_and_preserve_free_text() {
+        let params = json!({"isBlocking": false, "questions": [
+            {"id":"q1","question":"Which?","isOther":true,"options":[{"label":"A"}]},
+            {"id":"q2","question":"Why?","options":null}
+        ]});
+        let pending = Pending::new(Id::String("req".into()), "item/tool/requestUserInput", &params).unwrap();
+        let answer = |choices| RequestResolution::Answered {
+            answers: [("q1".into(), choices), ("q2".into(), vec!["Reason".into()])].into(),
+        };
+        assert_eq!(pending.payload(&answer(vec!["B".into()])).unwrap(),
+            json!({"answers":{"q1":{"answers":["B"]},"q2":{"answers":["Reason"]}}}));
+        assert!(pending.payload(&answer(vec!["A".into(), "B".into()])).is_err());
+    }
+
+    #[test]
     fn mcp_session_approval_requires_an_explicit_tool_offer() {
         let mut params = json!({
             "mode": "form", "serverName": "example", "message": "Allow this tool?",
