@@ -847,6 +847,53 @@ impl Session for Live {
         Ok(())
     }
 
+    async fn rollback_live(
+        &self,
+        before_turn_id: &str,
+        last_seen_user_message_id: &str,
+        confirm_background: bool,
+    ) -> Result<bool> {
+        let _operation = self.operations.lock().await;
+        let _response = self.responses.lock().await;
+        if !confirm_background {
+            // Shared app-server descendants include MCP helpers and unrelated threads.
+            let page = self.app.call(
+                "thread/backgroundTerminals/list",
+                json!({"threadId": self.id, "limit": 1}),
+            ).await;
+            let clear = page.as_ref().is_ok_and(|page| {
+                page["data"].as_array().is_some_and(Vec::is_empty) && page["nextCursor"].is_null()
+            });
+            if !clear {
+                return Err(AgentError::new(
+                    ErrorCode::BackgroundWork,
+                    "Could not rule out active background terminals for this thread",
+                ));
+            }
+        }
+        {
+            let state = self.state.lock().unwrap();
+            check_open(&state)?;
+            if state.active.is_some() || !state.pending.is_empty() {
+                return Err(AgentError::new(ErrorCode::Busy, "Codex thread is busy"));
+            }
+        }
+        self.app.revert(&self.id, before_turn_id, last_seen_user_message_id).await?;
+        let mut state = self.state.lock().unwrap();
+        state.revision += 1;
+        state.last_completed = None;
+        state.items.clear();
+        state.reasoning.clear();
+        state.user_aliases.clear();
+        state.pending_users.clear();
+        state.usage_turn = None;
+        state.usage = ThreadUsage {
+            rate_limits: state.usage.rate_limits.clone(),
+            ..ThreadUsage::default()
+        };
+        Ok(true)
+    }
+
     async fn detach(&self) {
         let _operation = self.operations.lock().await;
         let _response = self.responses.lock().await;

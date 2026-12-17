@@ -116,7 +116,17 @@ pub async fn exercise() {
         .as_str()
         .unwrap();
     assert!(live_user_id.starts_with("local-user:"));
-    client.call("threads.detach", thread.clone()).await;
+    let edit = json!({
+        "threadId": THREAD_ID, "beforeTurnId": "turn-2", "lastSeenUserMessageId": live_user_id
+    });
+    let marker = temp.path().join("background");
+    for response in ["busy", "unknown"] {
+        fs::write(&marker, response).unwrap();
+        let blocked = client.request("threads.rollback", edit.clone()).await;
+        assert_eq!(blocked["error"]["code"], "background_work");
+        assert_eq!(client.call("threads.open", thread.clone()).await["thread"]["live"], true);
+    }
+    fs::remove_file(marker).unwrap();
     let rolled_back = client
         .call(
             "threads.rollback",
@@ -129,6 +139,8 @@ pub async fn exercise() {
         .await;
     assert!(rolled_back["seq"].as_u64().unwrap() > opened["seq"].as_u64().unwrap());
     assert_eq!(rolled_back["items"], json!(items[..2]));
+    assert_eq!(rolled_back["thread"]["live"], true);
+    client.call("threads.detach", thread.clone()).await;
     loop {
         let frame = match observer.events.pop_front() {
             Some(frame) => frame,
@@ -212,6 +224,16 @@ pub fn fake() {
             "account/rateLimits/read" | "configRequirements/read" | "config/read" => json!({}),
             "thread/list" | "model/list" | "collaborationMode/list" | "permissionProfile/list" => {
                 json!({"data": []})
+            }
+            "thread/backgroundTerminals/list" => {
+                assert!(loaded);
+                assert_eq!(params["threadId"], NATIVE_ID);
+                let marker = std::path::Path::new(&saved).with_file_name("background");
+                match fs::read_to_string(marker).as_deref() {
+                    Ok("busy") => json!({"data":[{"processId":"1"}],"nextCursor":null}),
+                    Ok("unknown") => json!({}),
+                    _ => json!({"data":[],"nextCursor":null}),
+                }
             }
             "thread/turns/list" => {
                 assert_eq!(params["threadId"], NATIVE_ID);

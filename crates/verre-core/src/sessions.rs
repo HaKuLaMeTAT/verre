@@ -1863,25 +1863,42 @@ impl Thread {
             return Err(bad_request("Agent does not support conversation rollback"));
         }
         let _history_guard = core.history_edits.write().await;
-        self.release(Release::Edit(params)).await?;
-        let last_seen_native_id = {
+        let (session, last_seen_native_id) = {
             let state = self.state.lock().unwrap();
             state.check_rollback(params)?;
-            state
+            let native_id = state
                 .native_user_ids
                 .get(&params.last_seen_user_message_id)
                 .map_or(params.last_seen_user_message_id.as_str(), String::as_str)
-                .to_owned()
+                .to_owned();
+            (state.session.clone(), native_id)
         };
-        core.user_agent_call_on(&registry, &summary.agent_id, || {
-            agent.rollback_conversation(
-                &summary.native_id,
-                summary.cwd.as_deref().map(Path::new),
-                &params.before_turn_id,
-                &last_seen_native_id,
-            )
-        })
-        .await?;
+        // A failed live edit must never be retried by tearing down the runtime.
+        let edited = if let Some(session) = session {
+            core.user_agent_call_on(&registry, &summary.agent_id, || {
+                session.rollback_live(
+                    &params.before_turn_id,
+                    &last_seen_native_id,
+                    params.allow_background_release == Some(true),
+                )
+            })
+            .await?
+        } else {
+            false
+        };
+        if !edited {
+            self.release(Release::Edit(params)).await?;
+            self.state.lock().unwrap().check_rollback(params)?;
+            core.user_agent_call_on(&registry, &summary.agent_id, || {
+                agent.rollback_conversation(
+                    &summary.native_id,
+                    summary.cwd.as_deref().map(Path::new),
+                    &params.before_turn_id,
+                    &last_seen_native_id,
+                )
+            })
+            .await?;
+        }
         if let Err(error) = core.home.change_state(|state| {
             state
                 .threads

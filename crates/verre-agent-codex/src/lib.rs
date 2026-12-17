@@ -426,33 +426,11 @@ impl Agent for CodexAgent {
             ));
         }
         app.resume(native_id).await?;
-        let result = async {
-            let transcript = app.transcript(native_id).await?;
-            let latest = transcript
-                .items
-                .iter()
-                .rfind(|item| matches!(item.kind, ItemKind::UserMessage { .. }));
-            if !latest.is_some_and(|item| item.id == last_seen_user_message_id) {
-                return Err(bad_request(
-                    "The conversation changed. Reopen the message and try again",
-                ));
-            }
-            app.call(
-                "thread/revert",
-                json!({"threadId": native_id, "beforeTurnId": before_turn_id}),
-            )
-            .await
-        }
-        .await;
+        let result = app.revert(native_id, before_turn_id, last_seen_user_message_id).await;
         let _ = app
             .call("thread/unsubscribe", json!({"threadId": native_id}))
             .await;
-        result.map(|_| ()).map_err(|error| {
-            AgentError::new(
-                error.code,
-                format!("Codex thread/revert: {}", error.message),
-            )
-        })
+        result
     }
 
     async fn rename(&self, native_id: &str, _cwd: Option<&Path>, title: &str) -> Result<()> {
@@ -944,6 +922,26 @@ impl App {
             .threads
             .get(id)
             .and_then(Weak::upgrade)
+    }
+
+    async fn revert(&self, native_id: &str, before_turn_id: &str, last_seen_user_message_id: &str) -> Result<()> {
+        let transcript = self.transcript(native_id).await?;
+        let latest = transcript
+            .items
+            .iter()
+            .rfind(|item| matches!(item.kind, ItemKind::UserMessage { .. }));
+        if !latest.is_some_and(|item| item.id == last_seen_user_message_id) {
+            return Err(bad_request(
+                "The conversation changed. Reopen the message and try again",
+            ));
+        }
+        self.call(
+            "thread/revert",
+            json!({"threadId": native_id, "beforeTurnId": before_turn_id}),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|error| AgentError::new(error.code, format!("Codex thread/revert: {}", error.message)))
     }
 
     async fn transcript(&self, thread_id: &str) -> Result<Transcript> {

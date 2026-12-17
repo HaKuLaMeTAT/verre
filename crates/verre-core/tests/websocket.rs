@@ -41,6 +41,13 @@ fn main() {
         codex::fake();
         return;
     }
+    #[cfg(feature = "codex")]
+    if std::env::args().nth(1).as_deref() == Some("--codex-rollback") {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            tokio::time::timeout(Duration::from_secs(45), codex::exercise()).await.unwrap();
+        });
+        return;
+    }
     #[cfg(feature = "claude")]
     if std::env::args().nth(1).as_deref() == Some("-p") {
         claude::fake();

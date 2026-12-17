@@ -544,6 +544,7 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
   const canRewind = (historyCaps & 2) !== 0;
   const canPreviewRewind = (historyCaps & 4) !== 0;
   const [historyEdit, setHistoryEdit] = useState<HistoryEditTarget | null>(null);
+  const [editing, setEditing] = useState(false);
   const loaded = useStore((s) => s.open[threadId]?.items) ?? items;
   const hasMore = useStore((s) => !!s.open[threadId]?.hasMore);
   const editable = useMemo(() => (canEdit ? turnOpeners(loaded, hasMore) : new Set<string>()), [canEdit, loaded, hasMore]);
@@ -551,6 +552,26 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
   const observed = useStore((s) => !!(s.threads[threadId] ?? s.open[threadId]?.summary)?.live) || running;
   const { answers, lastTurnEndId } = model;
   const segments = rows;
+  const editMessage = async (user: ItemOf<"user_message">, target: EditTarget) => {
+    const end = loaded.findLast((entry) => entry.type === "turn_end");
+    const draft = useStore.getState().drafts[threadId];
+    // Only the latest interrupted opener can be taken back without removing later prompts.
+    if (user.id !== target.lastUserMessageId || end?.turnId !== target.turnId ||
+        end.stopReason !== "cancelled" || end.ordinal <= user.ordinal ||
+        draft?.text || draft?.attachments.length || draft?.mentioned.length ||
+        user.content.some((block) => block.type === "image" && !block.data)) {
+      setHistoryEdit(target);
+      return;
+    }
+    setEditing(true);
+    try {
+      const result = await actions.rollbackThread(threadId, target.turnId, user.id, user.content, false);
+      if (result.background) setHistoryEdit({ ...target, background: true });
+      else if (result.keepDraft) focusEditedMessage(threadId);
+    } finally {
+      setEditing(false);
+    }
+  };
 
   const forkFor = (item: Item, isLastTurn: boolean): { onFork?: () => void; forkLabel?: string } => {
     if (item.type !== "turn_end") return {};
@@ -623,8 +644,8 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
                 isLastTurn={isLastTurn}
                 onFork={fork.onFork}
                 forkLabel={fork.forkLabel}
-                onEdit={isUser && turnId && lastUserMessageId && editable.has(item.id)
-                  ? () => setHistoryEdit({ kind: "edit", turnId, lastUserMessageId, content: item.content })
+                onEdit={!editing && isUser && turnId && lastUserMessageId && editable.has(item.id)
+                  ? () => void editMessage(item, { kind: "edit", turnId, lastUserMessageId, content: item.content })
                   : undefined}
                 onRewindFiles={isUser && canRewind ? () => setHistoryEdit({ kind: "rewind", userMessageId: item.id }) : undefined}
               />
@@ -652,7 +673,7 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
   );
 }
 
-type EditTarget = { kind: "edit"; turnId: string; lastUserMessageId: string; content: ContentBlock[] };
+type EditTarget = { kind: "edit"; background?: boolean; turnId: string; lastUserMessageId: string; content: ContentBlock[] };
 type HistoryEditTarget = EditTarget | { kind: "rewind"; userMessageId: string };
 
 /** A message that joined a running turn cannot be taken back alone, so only the one that opened the
@@ -669,10 +690,14 @@ function turnOpeners(items: Item[], hasMore: boolean) {
   return openers;
 }
 
+function focusEditedMessage(threadId: string) {
+  requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${CSS.escape(threadId)}"]`)?.focus());
+}
+
 function EditDialog({ threadId, edit, onClose }: { threadId: string; edit: EditTarget; onClose: () => void }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
-  const [background, setBackground] = useState(false);
+  const [background, setBackground] = useState(edit.background ?? false);
   const confirm = () => {
     setBusy(true);
     void actions.rollbackThread(threadId, edit.turnId, edit.lastUserMessageId, edit.content, background).then((result) => {
@@ -681,7 +706,7 @@ function EditDialog({ threadId, edit, onClose }: { threadId: string; edit: EditT
       if (!result.keepDraft) return;
       if (!result.restoredImages) toast.info(t("history.imagesNotRestored"));
       onClose();
-      requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${CSS.escape(threadId)}"]`)?.focus());
+      focusEditedMessage(threadId);
     });
   };
   return (
@@ -689,8 +714,8 @@ function EditDialog({ threadId, edit, onClose }: { threadId: string; edit: EditT
       <DialogPopup className="max-w-md" showClose={!busy}>
         <div className="flex flex-col gap-4 p-5">
           <div className="flex flex-col gap-1.5 pe-8">
-            <DialogTitle>{t(background ? "thread.detachBackgroundTitle" : "history.rollbackTitle")}</DialogTitle>
-            {background ? <p role="alert" className="text-sm text-warning-foreground">{t("thread.detachBackgroundBody")}</p> : null}
+            <DialogTitle>{t("history.rollbackTitle")}</DialogTitle>
+            {background ? <p role="alert" className="text-sm text-warning-foreground">{t("history.backgroundRisk")}</p> : null}
             <DialogDescription>{t("history.rollbackBody")}</DialogDescription>
           </div>
           <div className="flex justify-end gap-2">
@@ -699,7 +724,7 @@ function EditDialog({ threadId, edit, onClose }: { threadId: string; edit: EditT
             </Button>
             <Button key={background ? "release" : "edit"} variant={background ? "destructive" : "default"} disabled={busy} onClick={confirm}>
               {busy ? <Spinner className="size-3.5" /> : null}
-              {t(background ? "history.releaseAndEdit" : "history.rollbackConfirm")}
+              {t("history.rollbackConfirm")}
             </Button>
           </div>
         </div>

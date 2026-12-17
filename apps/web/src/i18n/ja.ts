@@ -511,7 +511,7 @@ export const ja: Record<MessageKey, string> = {
   "history.rollbackTitle": "このメッセージから編集しますか？",
   "history.rollbackBody": "このメッセージは入力欄に戻り、それ以降のすべてのターンとともに会話から外れます。ディスク上のファイル編集は元に戻りません。",
   "history.rollbackConfirm": "編集",
-  "history.releaseAndEdit": "プロセスを解放して編集",
+  "history.backgroundRisk": "バックグラウンド処理が続いている可能性があります。編集すると処理が中断される場合があります。実行済みのコマンドは元に戻りません。",
   "history.imagesNotRestored": "一部の画像を復元できませんでした。もう一度追加してください。",
   "history.rewindTitle": "ファイルを戻しますか？",
   "history.rewindBody": "追跡対象のファイルがこのメッセージ以前の状態に戻ります。会話内容は保持されます。",

@@ -722,6 +722,15 @@ pub trait Session: Send + Sync + 'static {
             "Agent does not support side questions",
         ))
     }
+    /// Return false only when the agent requires detached history editing.
+    async fn rollback_live(
+        &self,
+        _before_turn_id: &str,
+        _last_seen_user_message_id: &str,
+        _confirm_background: bool,
+    ) -> Result<bool> {
+        Ok(false)
+    }
     async fn detach(&self);
     fn wire_log(&self) -> Arc<WireLog>;
     /// Live descendants that appeared after the runtime began processing prompts.
