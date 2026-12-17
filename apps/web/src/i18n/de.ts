@@ -188,6 +188,8 @@ export const de: Record<MessageKey, string> = {
   "request.cancelled": "Abgebrochen",
   "request.submit": "Senden",
   "request.otherPlaceholder": "Antwort eingeben",
+  "request.mcpOnce": "Einmal erlauben",
+  "request.mcpSession": "Dieses Werkzeug für diese Sitzung erlauben",
   "request.dismiss": "Abbrechen",
 
   "composer.placeholder": "Nachricht an {agent}…",

@@ -454,6 +454,15 @@ export const PlanCard = memo(function PlanCard({ item }: { item: ItemOf<"plan"> 
   );
 });
 
+function permissionLabel(option: { id: string; label: string }, t: Translate) {
+  switch (option.id) {
+    case "codex.mcp.once": return t("request.mcpOnce");
+    case "codex.mcp.session": return t("request.mcpSession");
+    case "codex.mcp.cancel": return t("request.dismiss");
+    default: return option.label;
+  }
+}
+
 function resolutionLabel(item: ItemOf<"request">, t: Translate) {
   const resolution = item.resolution;
   if (!resolution) return null;
@@ -463,7 +472,7 @@ function resolutionLabel(item: ItemOf<"request">, t: Translate) {
     return answers ? `${t("request.answered")}: ${answers}` : t("request.answered");
   }
   const option = item.body.type === "permission" ? item.body.options.find((o) => o.id === resolution.optionId) : null;
-  return t("request.chosen", { label: option?.label ?? resolution.optionId });
+  return t("request.chosen", { label: option ? permissionLabel(option, t) : resolution.optionId });
 }
 
 export const RequestItem = memo(function RequestItem({ item, threadId }: { item: ItemOf<"request">; threadId: string }) {
@@ -525,7 +534,7 @@ export const RequestItem = memo(function RequestItem({ item, threadId }: { item:
               aria-keyshortcuts={index < 9 ? String(index + 1) : undefined}
               onClick={() => select(option.id)}
             >
-              {option.label}
+              {permissionLabel(option, t)}
               {index < 9 ? (
                 <Kbd className="-me-1 hidden h-4 min-w-4 bg-current/12 px-1 text-[10px] text-current group-focus-within/options:sm:inline-flex">{index + 1}</Kbd>
               ) : null}

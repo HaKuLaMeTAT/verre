@@ -179,10 +179,44 @@ impl Pending {
                     "form" | "openai/form" | "openaiForm" => {
                         let schema = &params["requestedSchema"];
                         let questions = form_questions(schema)?;
-                        (
-                            RequestBody::Questions { questions },
-                            Response::Form(schema.clone()),
-                        )
+                        let meta = &params["_meta"];
+                        let persist = &meta["persist"];
+                        // Let Codex scope the grant to this tool and session. Never infer it from the prompt.
+                        if questions.is_empty()
+                            && meta["codex_approval_kind"] == "mcp_tool_call"
+                            && params["serverName"].as_str().is_some_and(|s| !s.trim().is_empty())
+                            && meta["tool_name"].as_str().is_some_and(|s| !s.trim().is_empty())
+                            && (persist == "session" || array(persist).iter().any(|v| v == "session"))
+                        {
+                            selections(
+                                [
+                                    (
+                                        "codex.mcp.once",
+                                        "Allow once",
+                                        PermissionOptionKind::AllowOnce,
+                                        elicitation("accept", Value::Null),
+                                    ),
+                                    (
+                                        "codex.mcp.session",
+                                        "Allow this tool for this session",
+                                        PermissionOptionKind::AllowAlways,
+                                        json!({"action":"accept","content":null,"_meta":{"persist":"session"}}),
+                                    ),
+                                    (
+                                        "codex.mcp.cancel",
+                                        "Dismiss",
+                                        PermissionOptionKind::RejectOnce,
+                                        elicitation("cancel", Value::Null),
+                                    ),
+                                ],
+                                elicitation("cancel", Value::Null),
+                            )
+                        } else {
+                            (
+                                RequestBody::Questions { questions },
+                                Response::Form(schema.clone()),
+                            )
+                        }
                     }
                     _ => return None,
                 };
@@ -459,4 +493,39 @@ fn form_answers(schema: &Value, answers: &BTreeMap<String, Vec<String>>) -> Resu
         return Err(bad_request("An MCP form field is required"));
     }
     Ok(Value::Object(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_session_approval_requires_an_explicit_tool_offer() {
+        let mut params = json!({
+            "mode": "form", "serverName": "example", "message": "Allow this tool?",
+            "requestedSchema": {"type":"object","properties":{}},
+            "_meta": {"codex_approval_kind":"mcp_tool_call","tool_name":"edit","persist":["session","always"]}
+        });
+        let request = |params: &Value| {
+            Pending::new(Id::String("req".into()), "mcpServer/elicitation/request", params).unwrap()
+        };
+        let select = |id: &str| RequestResolution::Selected { option_id: id.into() };
+        let session = select("codex.mcp.session");
+        let pending = request(&params);
+        assert_eq!(pending.payload(&session).unwrap(),
+            json!({"action":"accept","content":null,"_meta":{"persist":"session"}}));
+        assert_eq!(pending.payload(&select("codex.mcp.once")).unwrap(), elicitation("accept", Value::Null));
+        assert_eq!(pending.payload(&select("codex.mcp.cancel")).unwrap(), elicitation("cancel", Value::Null));
+        assert!(pending.payload(&select("always")).is_err());
+        for key in ["codex_approval_kind", "tool_name", "persist"] {
+            let mut other = params.clone();
+            other["_meta"][key] = Value::Null;
+            assert!(request(&other).payload(&session).is_err());
+        }
+        params["_meta"]["persist"] = json!(["always"]);
+        assert!(request(&params).payload(&session).is_err());
+        params["_meta"]["persist"] = json!(["session"]);
+        params["requestedSchema"]["properties"]["input"] = json!({"type":"string"});
+        assert!(request(&params).payload(&session).is_err());
+    }
 }

@@ -188,6 +188,8 @@ export const fr: Record<MessageKey, string> = {
   "request.cancelled": "Annulé",
   "request.submit": "Envoyer",
   "request.otherPlaceholder": "Saisissez votre réponse",
+  "request.mcpOnce": "Autoriser une fois",
+  "request.mcpSession": "Autoriser cet outil pour cette session",
   "request.dismiss": "Ignorer",
 
   "composer.placeholder": "Message à {agent}…",

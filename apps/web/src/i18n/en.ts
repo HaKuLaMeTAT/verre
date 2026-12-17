@@ -186,6 +186,8 @@ export const en = {
   "request.cancelled": "Cancelled",
   "request.submit": "Submit",
   "request.otherPlaceholder": "Type your answer",
+  "request.mcpOnce": "Allow once",
+  "request.mcpSession": "Allow this tool for this session",
   "request.dismiss": "Dismiss",
 
   "composer.placeholder": "Message {agent}…",

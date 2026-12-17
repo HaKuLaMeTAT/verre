@@ -188,6 +188,8 @@ export const zhHant: Record<MessageKey, string> = {
   "request.cancelled": "已取消",
   "request.submit": "送出",
   "request.otherPlaceholder": "輸入你的回答",
+  "request.mcpOnce": "僅允許本次",
+  "request.mcpSession": "本次對話一律允許此工具",
   "request.dismiss": "忽略",
 
   "composer.placeholder": "傳送訊息給 {agent}…",

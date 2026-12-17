@@ -188,6 +188,8 @@ export const ko: Record<MessageKey, string> = {
   "request.cancelled": "취소됨",
   "request.submit": "제출",
   "request.otherPlaceholder": "답변을 입력하세요",
+  "request.mcpOnce": "이번만 허용",
+  "request.mcpSession": "이 세션에서 이 도구 항상 허용",
   "request.dismiss": "취소",
 
   "composer.placeholder": "{agent}에게 메시지…",

@@ -188,6 +188,8 @@ export const ja: Record<MessageKey, string> = {
   "request.cancelled": "キャンセル済み",
   "request.submit": "送信",
   "request.otherPlaceholder": "回答を入力",
+  "request.mcpOnce": "今回のみ許可",
+  "request.mcpSession": "このセッションではこのツールを常に許可",
   "request.dismiss": "キャンセル",
 
   "composer.placeholder": "{agent} にメッセージ…",
