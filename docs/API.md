@@ -32,6 +32,8 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 |---|---|---|---|
 | `app.hello` | `HelloParams` | `AppInfo` | First call on every connection. |
 | `app.ping` | `Empty` | `Empty` | Checks that an authenticated connection can still receive replies. |
+| `agents.browserPaths` | `Empty` | `[string, string, string]` | Local Windows desktop only. Resolve Node, the optional adjacent Playwright MCP CLI and the local output path for the editable Codex preset. Does not start a browser or change settings. |
+| `agents.dshBalance` | `Empty` | `DshBalance` | Local desktop only. On-demand balance from the installed DSH web card, decimal string and currency, cached for 60 seconds. |
 | `agents.list` | `Empty` | `AgentsResult` | Cached detection. |
 | `agents.refresh` | `Empty` | `AgentsResult` | Re-detect binaries, versions and auth state, and refresh official rate limits where available. |
 | `agents.authenticate` | `AuthenticateParams` | `AuthenticateResult` | Runs the agent's own sign-in method. A result with a URL or code requires a follow-up step. The local client checks the agent's sign-in status when the window regains focus. |

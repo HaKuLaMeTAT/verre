@@ -7,6 +7,7 @@ import type { AppInfo } from "./bindings/AppInfo";
 import type { AuthenticateParams } from "./bindings/AuthenticateParams";
 import type { AuthenticateResult } from "./bindings/AuthenticateResult";
 import type { BadgeParams } from "./bindings/BadgeParams";
+import type { DshBalance } from "./bindings/DshBalance";
 import type { Empty } from "./bindings/Empty";
 import type { FsFindParams } from "./bindings/FsFindParams";
 import type { FsFindResult } from "./bindings/FsFindResult";
@@ -92,6 +93,8 @@ export const PROTOCOL_VERSION = 1;
 export interface Methods {
   "app.hello": [HelloParams, AppInfo];
   "app.ping": [Empty, Empty];
+  "agents.browserPaths": [Empty, [string, string, string]];
+  "agents.dshBalance": [Empty, DshBalance];
   "agents.list": [Empty, AgentsResult];
   "agents.refresh": [Empty, AgentsResult];
   "agents.authenticate": [AuthenticateParams, AuthenticateResult];

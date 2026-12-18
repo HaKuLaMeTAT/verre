@@ -1,10 +1,12 @@
 import { GaugeIcon } from "lucide-react";
-import { Fragment } from "react";
+import { Fragment, useState } from "react";
+import type { DshBalance } from "~/api/bindings/DshBalance";
+import { client } from "~/api/client";
 import type { AgentInfo, RateLimit, ThreadUsage } from "~/api/types";
 import { type Translate, useT } from "~/i18n";
 import { cn } from "~/lib/utils";
 import { type UsageDisplay, usePrefs } from "~/state/prefs";
-import { useStore } from "~/state/store";
+import { useIsLocalDesktop, useStore } from "~/state/store";
 import { AgentIcon } from "../AgentIcon";
 import { useNow } from "../hooks";
 import { Popover, PopoverPopup, PopoverTrigger, Tip } from "../ui/overlay";
@@ -209,13 +211,23 @@ export function UsageOverviewButton() {
   const display = usePrefs((s) => s.usageDisplay);
   const now = useNow(30_000);
 
-  const entries = agents.filter((agent) => agent.installed && agent.rateLimits && agent.rateLimits.length > 0);
+  const local = useIsLocalDesktop();
+  const [balance, setBalance] = useState<DshBalance | "loading" | "failed">("loading");
+  const entries = agents.filter((agent) =>
+    agent.installed && (Boolean(agent.rateLimits?.length) || (local && agent.id === "deepseek")),
+  );
+  const loadBalance = () => {
+    setBalance("loading");
+    void client().request("agents.dshBalance", {}).then(setBalance, () => setBalance("failed"));
+  };
   if (entries.length === 0) return null;
 
   const primaryKey = display === "used" ? "usage.used" : "usage.remaining";
 
   return (
-    <Popover>
+    <Popover onOpenChange={(open) => {
+      if (open && local && entries.some((agent) => agent.id === "deepseek")) loadBalance();
+    }}>
       <Tip label={t("usage.limits")}>
         <PopoverTrigger
           type="button"
@@ -246,6 +258,21 @@ export function UsageOverviewButton() {
                   </span>
                   {meta ? <span className="min-w-0 truncate text-[11px] text-muted-foreground/80">{meta}</span> : null}
                 </div>
+                {local && agent.id === "deepseek" ? (
+                  <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground" aria-live="polite">
+                    <span>{t("usage.dshBalance")}</span>
+                    {balance === "loading" ? t("common.loading") : balance === "failed" ? (
+                      <button type="button" onClick={loadBalance} className="hover:text-foreground">
+                        {t("usage.balanceUnavailable")} · {t("common.retry")}
+                      </button>
+                    ) : (
+                      <span className="tabular-nums text-foreground">
+                        {balance.currency} {balance.total}
+                        <span className="ml-2 text-[11px] text-muted-foreground">{snapshotAge(balance.fetchedAt, now, t)}</span>
+                      </span>
+                    )}
+                  </div>
+                ) : null}
                 <div className="flex flex-col gap-1">
                   {limits.map((limit) => {
                     const tone = limitLevel(limit);

@@ -242,6 +242,16 @@ pub struct UpdateInstallResult {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
+pub struct DshBalance {
+    pub currency: String,
+    pub total: String,
+    #[ts(type = "number")]
+    pub fetched_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
 pub struct AgentsResult {
     pub agents: Vec<AgentInfo>,
 }

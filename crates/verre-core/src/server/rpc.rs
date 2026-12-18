@@ -201,6 +201,17 @@ async fn call(
         "agents.list" => output(AgentsResult {
             agents: core.agents(false).await,
         }),
+        #[cfg(feature = "acp")]
+        "agents.dshBalance" => {
+            client.desktop()?;
+            output(core.dsh_balance().await?)
+        }
+        #[cfg(all(windows, feature = "acp", feature = "codex"))]
+        "agents.browserPaths" => {
+            client.desktop()?;
+            let [node, cli] = crate::registry::browser_paths()?;
+            output([node, cli, core.home.root().join("browser-output")])
+        }
         "agents.refresh" => {
             let agents = core.agents(true).await;
             core.request_history_refresh();

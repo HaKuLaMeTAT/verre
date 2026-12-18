@@ -670,6 +670,8 @@ export class MockTransport implements Transport {
       quickChatDirs: this.quickChatDirs(),
       remoteClient,
     }),
+    "agents.browserPaths": () => ["C:/node/node.exe", "C:/Verre/browser-host/node_modules/@playwright/mcp/cli.js", "C:/Verre/browser-output"],
+    "agents.dshBalance": () => ({ currency: "CNY", total: "12.34", fetchedAt: Date.now() }),
     "agents.list": () => ({ agents: this.agents }),
     "agents.refresh": () => {
       this.emit({ event: "agents.updated", data: { agents: this.agents } });

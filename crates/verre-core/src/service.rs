@@ -33,6 +33,8 @@ pub struct WindowTheme {
 }
 
 pub struct Core {
+    #[cfg(feature = "acp")]
+    pub(crate) dsh_balance: Mutex<crate::registry::dsh_balance::BalanceCache>,
     registry: RwLock<Arc<Registry>>,
     pub(crate) registry_changed: watch::Sender<()>,
     theme: watch::Sender<WindowTheme>,
@@ -113,6 +115,8 @@ impl Core {
         let external_rate_limits = rate_limits::load(home.root()).unwrap_or_default();
         Arc::new(Self {
             home,
+            #[cfg(feature = "acp")]
+            dsh_balance: Mutex::default(),
             registry: RwLock::new(Arc::new(registry)),
             registry_changed: watch::channel(()).0,
             theme,

@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { client } from "~/api/client";
+import { type BrowserHost, hasHost, toggleHost } from "./browserHost";
 import type {
   AgentInfo,
   AgentSettings,
@@ -358,6 +359,23 @@ function AgentCard({
   const current: AgentSettings = settings ?? { enabled: true, binaryPath: null, extraArgs: [], env: {} };
   const [binary, setBinary] = useState(current.binaryPath ?? "");
   const [args, setArgs] = useState(current.extraArgs.join("\n"));
+  const windows = useStore((s) => s.app?.platform === "windows");
+  const [resolving, setResolving] = useState(false);
+  const editHost = async (browser: BrowserHost) => {
+    if (hasHost(args, browser)) {
+      setArgs(toggleHost(args, browser));
+      return;
+    }
+    setResolving(true);
+    try {
+      const paths = await client().request("agents.browserPaths", {});
+      setArgs((value) => toggleHost(value, browser, paths));
+    } catch {
+      toast.error(t("settings.browserMissing"));
+    } finally {
+      setResolving(false);
+    }
+  };
   const [env, setEnv] = useState(Object.entries(current.env).map(([k, v]) => `${k}=${v}`).join("\n"));
 
   useEffect(() => {
@@ -457,8 +475,21 @@ function AgentCard({
               <span className="text-xs text-muted-foreground">{t("settings.envHint")}</span>
             </div>
           </div>
+          {windows && agent.id === "codex" && !readOnly && !custom ? (
+            <div className="flex flex-col gap-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {(["msedge", "chrome"] as const).map((browser) => (
+                  <Button key={browser} size="sm" variant="outline" disabled={resolving}
+                    aria-pressed={hasHost(args, browser)} onClick={() => void editHost(browser)}>
+                    {hasHost(args, browser) ? "− " : "+ "}{browser === "chrome" ? "Chrome" : "Browser (Edge)"}
+                  </Button>
+                ))}
+              </div>
+              <span className="text-xs text-muted-foreground">{t("settings.browserHint")}</span>
+            </div>
+          ) : null}
           <div className="flex justify-end">
-            <Button size="sm" onClick={save}>
+            <Button size="sm" disabled={resolving} onClick={save}>
               {t("common.save")}
             </Button>
           </div>

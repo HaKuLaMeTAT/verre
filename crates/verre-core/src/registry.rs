@@ -24,6 +24,27 @@ const WARM_IDLE: Duration = Duration::from_secs(60);
 pub(crate) mod antigravity;
 #[cfg(any(feature = "claude", feature = "acp"))]
 mod detection;
+#[cfg(feature = "acp")]
+pub(crate) mod dsh_balance;
+
+/// Resolve the optional host on request. The UI displays the resulting arguments
+/// before the user saves them, just like other agent arguments.
+#[cfg(all(windows, feature = "acp", feature = "codex"))]
+pub(crate) fn browser_paths() -> Result<[PathBuf; 2]> {
+    let missing = || crate::not_found("Playwright MCP or Node.js unavailable");
+    let node = detection::acp("node.exe")
+        .filter(|p| p.is_absolute() && p.is_file())
+        .ok_or_else(missing)?;
+    let exe = std::env::current_exe().map_err(|_| missing())?;
+    let cli = exe
+        .parent()
+        .ok_or_else(missing)?
+        .join("browser-host/node_modules/@playwright/mcp/cli.js");
+    if !cli.is_file() {
+        return Err(missing());
+    }
+    Ok([node, cli])
+}
 
 #[derive(Default)]
 pub struct Registry {
