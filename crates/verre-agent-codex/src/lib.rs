@@ -11,7 +11,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, Weak},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::{json, Value};
@@ -316,7 +316,8 @@ impl Agent for CodexAgent {
         let input = mapping::input(content.clone())?;
         let app = self.app().await?;
         let catalog = catalog::Catalog::load(&app, Some(&req.cwd)).await?;
-        let (params, turn_options) = catalog.start_params(&req.cwd, &req.options)?;
+        let (mut params, turn_options) = catalog.start_params(&req.cwd, &req.options)?;
+        catalog.apply_runtime(&mut params);
         let response = app.call("thread/start", params).await?;
         let id = mapping::string(&response["thread"], "id")
             .ok_or_else(|| unavailable("Codex returned a thread without an id"))?;
@@ -350,7 +351,7 @@ impl Agent for CodexAgent {
         let app = self.app().await?;
         let catalog = catalog::Catalog::load(&app, cwd).await?;
         let live = Live::register(Arc::clone(&app), native_id.to_owned(), sink, catalog)?;
-        let mut resumed = app.resume(native_id).await;
+        let mut resumed = app.resume(native_id, Some(&live.catalog)).await;
         if resumed.as_ref().is_err_and(is_archived) {
             // Codex resumes an archived session only after it is restored. Continuing a
             // conversation brings it back, as an archived thread in Verre does.
@@ -358,7 +359,7 @@ impl Agent for CodexAgent {
                 .call("thread/unarchive", json!({"threadId": native_id}))
                 .await
             {
-                Ok(_) => app.resume(native_id).await,
+                Ok(_) => app.resume(native_id, Some(&live.catalog)).await,
                 Err(error) => Err(error),
             };
         }
@@ -393,6 +394,7 @@ impl Agent for CodexAgent {
         if let Some(cwd) = cwd {
             params["cwd"] = json!(cwd.to_string_lossy());
         }
+        catalog.apply_runtime(&mut params);
         let response = app.call("thread/fork", params).await?;
         let id = mapping::string(&response["thread"], "id")
             .ok_or_else(|| unavailable("Codex returned a forked thread without an id"))?;
@@ -425,7 +427,7 @@ impl Agent for CodexAgent {
                 "Detach the Codex thread before rolling it back",
             ));
         }
-        app.resume(native_id).await?;
+        app.resume(native_id, None).await?;
         let result = app.revert(native_id, before_turn_id, last_seen_user_message_id).await;
         let _ = app
             .call("thread/unsubscribe", json!({"threadId": native_id}))
@@ -700,11 +702,14 @@ struct AppState {
     threads: HashMap<String, Weak<Live>>,
     limits: BTreeMap<String, Value>,
     limits_revision: u64,
+    models: Option<(Instant, Vec<Value>)>,
+    account_revision: u64,
 }
 
 struct App {
     peer: Peer,
     version: OnceLock<String>,
+    model_refresh: AsyncMutex<()>,
     state: Mutex<AppState>,
 }
 
@@ -855,6 +860,7 @@ impl App {
         let app = Arc::new(Self {
             peer,
             version: OnceLock::new(),
+            model_refresh: AsyncMutex::new(()),
             state: Mutex::default(),
         });
         tokio::spawn(Self::dispatch(Arc::downgrade(&app), incoming));
@@ -888,16 +894,43 @@ impl App {
         call(&self.peer, method, params).await
     }
 
-    async fn resume(&self, thread_id: &str) -> Result<Value> {
-        self.call(
-            "thread/resume",
-            json!({
-                "threadId": thread_id,
-                "excludeTurns": true,
-                "initialTurnsPage": {"limit": 1, "itemsView": "notLoaded"}
-            }),
-        )
+    async fn resume(&self, thread_id: &str, catalog: Option<&catalog::Catalog>) -> Result<Value> {
+        let mut params = json!({
+            "threadId": thread_id,
+            "excludeTurns": true,
+            "initialTurnsPage": {"limit": 1, "itemsView": "notLoaded"}
+        });
+        if let Some(catalog) = catalog {
+            catalog.apply_runtime(&mut params);
+        }
+        self.call("thread/resume", params).await
+    }
+
+    async fn models(&self) -> Result<Vec<Value>> {
+        // Only model/list is server-wide. Permissions and config remain project-specific.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let _refresh = self.model_refresh.lock().await;
+            let revision = {
+                let state = self.state.lock().unwrap();
+                if let Some((at, models)) = &state.models {
+                    if at.elapsed() < Duration::from_secs(15) {
+                        return Ok(models.clone());
+                    }
+                }
+                state.account_revision
+            };
+            let models = catalog::pages(self, "model/list", json!({})).await?;
+            let mut state = self.state.lock().unwrap();
+            if revision != state.account_revision {
+                return Err(unavailable("Codex account changed while loading models"));
+            }
+            if !models.is_empty() {
+                state.models = Some((Instant::now(), models.clone()));
+            }
+            Ok(models)
+        })
         .await
+        .map_err(|_| unavailable("Codex model/list timed out after 10 seconds"))?
     }
 
     async fn call_ordered(
@@ -1053,6 +1086,8 @@ impl App {
                     } else if method == "account/updated" {
                         state.limits_revision += 1;
                         state.limits.clear();
+                        state.account_revision += 1;
+                        state.models = None;
                         Self::publish_limits(&state, &[]);
                         let app = Arc::clone(&app);
                         tokio::spawn(async move {

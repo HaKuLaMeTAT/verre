@@ -65,7 +65,7 @@ fn fake_exec() {
 }
 
 fn app_server() {
-    let scenario = env::args().nth(2);
+    let scenario = env::args().skip(2).find(|arg| arg.starts_with("rate-limits-"));
     let mut output = io::stdout().lock();
     let mut send = |message: Value| {
         writeln!(output, "{message}").unwrap();
@@ -74,6 +74,7 @@ fn app_server() {
     let mut started = 0;
     let mut limit_reads = 0;
     let mut initialized = false;
+    let mut model_reads = 0;
     let mut cwd = Value::Null;
     for line in io::stdin().lock().lines() {
         let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
@@ -161,7 +162,15 @@ fn app_server() {
                     json!([{"id": "priority", "name": "Fast", "description": "2x speed"}]);
                 json!({"data": [model]})
             }
+            "thread/backgroundTerminals/list" => {
+                assert_eq!(params["threadId"], "thread-1");
+                json!({"data": [], "nextCursor": null})
+            }
             "model/list" => {
+                model_reads += 1;
+                if started == 0 {
+                    assert_eq!(model_reads, 1);
+                }
                 json!({"data": [fake_model("fixture", true, "low")], "nextCursor": "next-model"})
             }
             "collaborationMode/list" => {
@@ -674,6 +683,8 @@ async fn test_adapter() {
         }
     }
     assert!(running_output);
+    assert!(first.can_unsubscribe_idle().await);
+    assert!(!second.can_unsubscribe_idle().await);
     let options = first.set_option("approvalPolicy", "never").await.unwrap();
     assert!(options
         .iter()

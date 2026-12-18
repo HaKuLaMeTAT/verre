@@ -2034,6 +2034,13 @@ impl Thread {
             None
         };
         let background = self.background_processes();
+        if background > 0 && matches!(reason, Release::Idle(_)) {
+            let session = self.state.lock().unwrap().session.clone();
+            let Some(session) = session else { return Ok(()) };
+            if !session.can_unsubscribe_idle().await {
+                return Ok(());
+            }
+        }
         let (session, id) = {
             let mut state = self.state.lock().unwrap();
             if let Release::Edit(params) = reason {
@@ -2041,7 +2048,7 @@ impl Thread {
             }
             if background > 0 {
                 match reason {
-                    Release::Idle(_) => return Ok(()),
+                    Release::Idle(_) => {}
                     Release::Shutdown | Release::Detach { force: true } => {}
                     Release::Edit(params) if params.allow_background_release == Some(true) => {}
                     _ => {

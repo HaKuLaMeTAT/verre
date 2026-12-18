@@ -30,6 +30,7 @@ pub(crate) struct Catalog {
     speed_disabled: bool,
     /// Enabled MCP server names from `config/read`, disabled during isolated title runs.
     mcp_servers: Vec<String>,
+    runtime: BTreeMap<String, Value>,
     /// Why a list Codex offers could not be read, so the options shown would miss choices.
     pub(crate) unread: Option<String>,
 }
@@ -40,7 +41,7 @@ const STANDARD_TIER: &str = "default";
 impl Catalog {
     pub(crate) async fn load(app: &App, cwd: Option<&Path>) -> Result<Self> {
         let mut catalog = Self {
-            models: pages(app, "model/list", json!({})).await?,
+            models: app.models().await?,
             ..Self::default()
         };
         let mut unread = None;
@@ -65,6 +66,9 @@ impl Catalog {
         }
         if let Ok(response) = config {
             let config = &response["config"];
+            if app.version.get().is_some_and(|v| v.starts_with("0.178.")) {
+                catalog.runtime = runtime_settings(config);
+            }
             catalog.default_approval = choice_id(&config["approval_policy"]);
             catalog.default_sandbox = string(config, "sandbox_mode");
             catalog.default_service_tier = string(config, "service_tier");
@@ -106,6 +110,12 @@ impl Catalog {
                 .iter()
                 .find(|entry| model_id(entry) == Some(model)),
             None => self.models.iter().find(|entry| entry["isDefault"] == true),
+        }
+    }
+
+    pub(crate) fn apply_runtime(&self, params: &mut Value) {
+        for (key, value) in &self.runtime {
+            params["config"][key] = value.clone();
         }
     }
 
@@ -416,6 +426,37 @@ impl Catalog {
     }
 }
 
+fn runtime_settings(config: &Value) -> BTreeMap<String, Value> {
+    let mut settings = BTreeMap::new();
+    if !config.is_object() {
+        return settings;
+    }
+    // Verre already waits for idle release. This delay only starts after unsubscribe.
+    if config["thread_unload_delay_secs"].is_null() {
+        settings.insert("thread_unload_delay_secs".into(), json!(5));
+    }
+    // Only a project-pinned, absolute Basic Memory installation is independent of the
+    // thread cwd. A stable service cwd lets Codex reuse its validated tool catalog.
+    let server = &config["mcp_servers"]["basic-memory"];
+    let args = array(&server["args"]);
+    let command = Path::new(server["command"].as_str().unwrap_or_default());
+    let dir = Path::new(server["env"]["BASIC_MEMORY_CONFIG_DIR"].as_str().unwrap_or_default());
+    if server["enabled"] != false
+        && server["required"] != true
+        && server["cwd"].is_null()
+        && server["startup_readiness"].is_null()
+        && command.is_absolute()
+        && matches!(command.file_name().and_then(|s| s.to_str()), Some("bm.exe" | "basic-memory.exe"))
+        && matches!(args, [op, flag, project] if op == "mcp" && flag == "--project" && project.as_str().is_some_and(|p| !p.is_empty()))
+        && dir.is_absolute()
+        && dir.is_dir()
+    {
+        settings.insert("mcp_servers.basic-memory.cwd".into(), json!(dir));
+        settings.insert("mcp_servers.basic-memory.startup_readiness".into(), json!("catalog"));
+    }
+    settings
+}
+
 fn model_id(model: &Value) -> Option<&str> {
     model["model"].as_str().or_else(|| model["id"].as_str())
 }
@@ -594,4 +635,36 @@ fn title_target_prefers_fast_non_legacy_model_with_lowest_effort() {
         single.title_target(&selected),
         (Some("gpt-6-heavy".into()), Some("medium".into()))
     );
+}
+
+#[test]
+fn runtime_preserves_explicit_settings_and_only_pins_project_servers() {
+    let dir = std::env::current_dir().unwrap();
+    let mut config = json!({
+        "thread_unload_delay_secs": 42,
+        "mcp_servers": {"basic-memory": {
+            "command": dir.join("bm.exe"),
+            "env": {"BASIC_MEMORY_CONFIG_DIR": dir},
+            "args": ["mcp", "--project", "knowledge"]
+        }}
+    });
+    let settings = runtime_settings(&config);
+    assert_eq!(settings.len(), 2);
+    assert_eq!(settings["mcp_servers.basic-memory.cwd"], json!(dir));
+    assert_eq!(settings["mcp_servers.basic-memory.startup_readiness"], "catalog");
+    for (key, value) in [
+        ("enabled", json!(false)),
+        ("required", json!(true)),
+        ("startup_readiness", json!("connection")),
+        ("cwd", json!(dir)),
+        ("args", json!(["mcp"])),
+        ("command", json!("bm.exe")),
+    ] {
+        let mut other = config.clone();
+        other["mcp_servers"]["basic-memory"][key] = value;
+        assert!(runtime_settings(&other).is_empty());
+    }
+    config["mcp_servers"] = Value::Null;
+    assert!(runtime_settings(&config).is_empty());
+    assert_eq!(runtime_settings(&json!({}))["thread_unload_delay_secs"], 5);
 }

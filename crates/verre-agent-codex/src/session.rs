@@ -26,7 +26,7 @@ pub(crate) struct Live {
     app: Arc<App>,
     id: String,
     sink: EventSink,
-    catalog: Catalog,
+    pub(super) catalog: Catalog,
     state: Mutex<State>,
     operations: AsyncMutex<()>,
     responses: AsyncMutex<()>,
@@ -52,6 +52,16 @@ struct State {
 }
 
 impl Live {
+    async fn terminals_clear(&self) -> bool {
+        let page = self.app.call(
+            "thread/backgroundTerminals/list",
+            json!({"threadId": self.id, "limit": 1}),
+        ).await;
+        page.as_ref().is_ok_and(|page| {
+            page["data"].as_array().is_some_and(Vec::is_empty) && page["nextCursor"].is_null()
+        })
+    }
+
     pub(crate) fn register(
         app: Arc<App>,
         id: String,
@@ -855,21 +865,11 @@ impl Session for Live {
     ) -> Result<bool> {
         let _operation = self.operations.lock().await;
         let _response = self.responses.lock().await;
-        if !confirm_background {
-            // Shared app-server descendants include MCP helpers and unrelated threads.
-            let page = self.app.call(
-                "thread/backgroundTerminals/list",
-                json!({"threadId": self.id, "limit": 1}),
-            ).await;
-            let clear = page.as_ref().is_ok_and(|page| {
-                page["data"].as_array().is_some_and(Vec::is_empty) && page["nextCursor"].is_null()
-            });
-            if !clear {
-                return Err(AgentError::new(
-                    ErrorCode::BackgroundWork,
-                    "Could not rule out active background terminals for this thread",
-                ));
-            }
+        if !confirm_background && !self.terminals_clear().await {
+            return Err(AgentError::new(
+                ErrorCode::BackgroundWork,
+                "Could not rule out active background terminals for this thread",
+            ));
         }
         {
             let state = self.state.lock().unwrap();
@@ -892,6 +892,16 @@ impl Session for Live {
             ..ThreadUsage::default()
         };
         Ok(true)
+    }
+
+    async fn can_unsubscribe_idle(&self) -> bool {
+        // Concurrent maintenance must leave a live owner for the shared process tree.
+        let has_newer_owner = || {
+            self.app.state.lock().unwrap().threads.iter().any(|(id, other)| {
+                id > &self.id && other.strong_count() > 0
+            })
+        };
+        has_newer_owner() && self.terminals_clear().await && has_newer_owner()
     }
 
     async fn detach(&self) {

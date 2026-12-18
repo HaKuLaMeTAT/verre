@@ -731,6 +731,10 @@ pub trait Session: Send + Sync + 'static {
     ) -> Result<bool> {
         Ok(false)
     }
+    /// Can this idle subscription be removed while the shared process tree stays live?
+    async fn can_unsubscribe_idle(&self) -> bool {
+        false
+    }
     async fn detach(&self);
     fn wire_log(&self) -> Arc<WireLog>;
     /// Live descendants that appeared after the runtime began processing prompts.
