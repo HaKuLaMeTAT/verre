@@ -166,7 +166,7 @@ function isFoldable(item: Item, preambles: Set<string>) {
     case "tool_call":
       return item.childThreadIds.length === 0;
     case "notice":
-      return (item.level === "info" && !isConfigWarning(item)) || isApprovedReview(item);
+      return item.level === "info" || isApprovedReview(item);
     case "request":
       return item.resolution !== null;
     default:
@@ -283,6 +283,7 @@ function buildRows(items: Item[], running: boolean, dockRequests: boolean): RowM
       (item.type !== "agent_message" || item.streaming || item.text.trim() !== "") &&
       (item.type !== "reasoning" || item.streaming || item.text.trim() !== "") &&
       !isFeatureBanner(item) &&
+      !(item.type === "notice" && isConfigWarning(item)) &&
       !(dockRequests && isPendingRequest(item)),
   );
   const preambles = foldedPreambleIds(visibleItems, running);
@@ -341,7 +342,6 @@ function ItemView({
     case "request":
       return <RequestItem item={item} threadId={threadId} />;
     case "notice":
-      if (isConfigWarning(item)) return <NoticeRow item={{ ...item, level: "warning" }} />;
       return <NoticeRow item={isApprovedReview(item) ? { ...item, level: "info" } : item} />;
     case "turn_end":
       return <TurnEnd item={item} answerText={answerText} isLast={isLastTurn} onFork={onFork} forkLabel={forkLabel} />;
