@@ -212,6 +212,25 @@ async fn call(
             let [node, cli] = crate::registry::browser_paths()?;
             output([node, cli, core.home.root().join("browser-output")])
         }
+        #[cfg(all(windows, feature = "codex"))]
+        "agents.computerPaths" => {
+            client.desktop()?;
+            let missing = || crate::not_found("Computer Use runtime unavailable");
+            let exe = std::env::current_exe().map_err(|_| missing())?;
+            let folder = exe.parent().ok_or_else(missing)?.join("computer-host");
+            let entry = folder.join("host.mjs");
+            let path = std::fs::read_to_string(folder.join("runtime.txt")).map_err(|_| missing())?;
+            let resources = std::path::Path::new(path.trim().trim_start_matches('\u{feff}'));
+            let bin = resources.join("cua_node/bin");
+            let node = bin.join("node.exe");
+            if !resources.is_absolute() || !node.is_file() || !entry.is_file()
+                || !resources.join("codex.exe").is_file()
+                || !bin.join("node_modules/@oai/sky/package.json").is_file()
+            {
+                return Err(missing());
+            }
+            output([node, entry])
+        }
         "agents.refresh" => {
             let agents = core.agents(true).await;
             core.request_history_refresh();

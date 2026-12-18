@@ -289,6 +289,8 @@ export const fr: Record<MessageKey, string> = {
   "settings.permissions": "Autorisations",
   "usage.dshBalance": "Solde DSH",
   "usage.balanceUnavailable": "Solde indisponible",
+  "settings.computerHint": "Computer Use peut capturer et contrôler les applications autorisées. Enregistrez et relancez Codex.",
+  "settings.computerMissing": "Vérifiez computer-host à côté du fichier EXE et le chemin de Codex dans runtime.txt.",
   "settings.browserHint": "Playwright MCP ouvre des fenêtres isolées sans les onglets ni les sessions existants. Enregistrez pour demander une autorisation au prochain démarrage de Codex.",
   "settings.browserMissing": "Vérifiez Node.js et le dossier browser-host à côté du fichier EXE.",
   "usage.limits": "Limites de taux",

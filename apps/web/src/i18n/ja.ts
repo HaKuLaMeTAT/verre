@@ -289,6 +289,8 @@ export const ja: Record<MessageKey, string> = {
   "settings.permissions": "権限",
   "usage.dshBalance": "DSH 残高",
   "usage.balanceUnavailable": "残高を取得できません",
+  "settings.computerHint": "Computer Use は許可したアプリの画面を取得して操作します。保存後に Codex を再起動してください。",
+  "settings.computerMissing": "EXE の横にある computer-host と runtime.txt 内の Codex パスを確認してください。",
   "settings.browserHint": "Playwright MCP は既存のタブやログイン情報を共有せず、独立したウィンドウを開きます。保存後、次回の Codex 起動からツールの承認を求めます。",
   "settings.browserMissing": "Node.js と EXE と同じ場所にある browser-host フォルダーを確認してください。",
   "usage.limits": "レート制限",

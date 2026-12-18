@@ -289,6 +289,8 @@ export const zh: Record<MessageKey, string> = {
   "settings.permissions": "权限",
   "usage.dshBalance": "DSH 剩余余额",
   "usage.balanceUnavailable": "余额暂不可用",
+  "settings.computerHint": "Computer Use 可对授权的本机应用截图和操作。保存后在新启动的 Codex 中生效。",
+  "settings.computerMissing": "请检查 EXE 旁的 computer-host 目录和 runtime.txt 中的 Codex 资源路径。",
   "settings.browserHint": "Playwright MCP 使用独立窗口，不复用已有标签和登录状态。保存参数后，新启动的 Codex 会请求工具审批。",
   "settings.browserMissing": "请检查 Node.js 和 EXE 同目录下的 browser-host 文件夹。",
   "usage.limits": "用量限额",

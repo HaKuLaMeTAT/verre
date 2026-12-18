@@ -93,6 +93,7 @@ export const PROTOCOL_VERSION = 1;
 export interface Methods {
   "app.hello": [HelloParams, AppInfo];
   "app.ping": [Empty, Empty];
+  "agents.computerPaths": [Empty, [string, string]];
   "agents.browserPaths": [Empty, [string, string, string]];
   "agents.dshBalance": [Empty, DshBalance];
   "agents.list": [Empty, AgentsResult];

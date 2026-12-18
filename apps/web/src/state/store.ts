@@ -1081,8 +1081,14 @@ export function startSync() {
       }, 4500);
     }
     if (!reconnected) return;
+    // Resubscribe the visible thread first. Leave its loaded pages on screen
+    // until the new connection has returned an authoritative snapshot.
+    const { open, route } = get();
+    const current = route.view === "thread" ? route.threadId : null;
+    const ids = Object.keys(open);
+    if (current && open[current]) ids.unshift(...ids.splice(ids.indexOf(current), 1));
+    for (const id of ids) void actions.openThread(id, true, true).catch(() => undefined);
     void actions.refreshStorage().catch(() => undefined);
-    for (const id of Object.keys(get().open)) void actions.openThread(id, true).catch(() => undefined);
   });
   api.start();
   window.addEventListener("popstate", (event) => {
@@ -1594,7 +1600,7 @@ export const actions = {
     }
   },
 
-  openThread(threadId: string, force = false): Promise<void> {
+  openThread(threadId: string, force = false, recovering = false): Promise<void> {
     if (!force && get().open[threadId]) return Promise.resolve();
     const inflight = opening.get(threadId);
     if (inflight && !force) return inflight;
@@ -1609,7 +1615,14 @@ export const actions = {
           return;
         }
       }
-      const result = await client().request("threads.open", { threadId, limit: 200 });
+      const previous = recovering ? get().open[threadId] : undefined;
+      const limit = Math.min(2000, Math.max(200, previous?.items.length ?? 0));
+      let result = await client().request("threads.open", { threadId, limit });
+      if (previous?.items.length && !result.items.length && generations.get(threadId) === generation) {
+        // A restarted core may acknowledge the subscription before history is ready.
+        // Confirm an empty result once so a genuine rollback is still respected.
+        result = await client().request("threads.open", { threadId, limit });
+      }
       if (generations.get(threadId) !== generation) return;
       if (resumedThreadId === threadId) resumedThreadId = null;
       if (closeAfterOpen.has(threadId)) {
@@ -1888,9 +1901,13 @@ export const actions = {
   },
 
   async respond(threadId: string, requestId: string, resolution: RequestResolution) {
-    await client()
-      .request("threads.respond", { threadId, requestId, resolution })
-      .catch((error) => toast.error(errorMessage(error)));
+    try {
+      await client().request("threads.respond", { threadId, requestId, resolution });
+      return true;
+    } catch (error) {
+      toast.error(errorMessage(error));
+      return false;
+    }
   },
 
   async setOption(threadId: string, optionId: string, value: string) {

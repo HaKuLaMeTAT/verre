@@ -289,6 +289,8 @@ export const ko: Record<MessageKey, string> = {
   "settings.permissions": "권한",
   "usage.dshBalance": "DSH 잔액",
   "usage.balanceUnavailable": "잔액을 확인할 수 없음",
+  "settings.computerHint": "Computer Use는 승인된 앱을 캡처하고 제어합니다. 저장 후 Codex를 다시 시작하세요.",
+  "settings.computerMissing": "EXE 옆의 computer-host와 runtime.txt의 Codex 경로를 확인하세요.",
   "settings.browserHint": "Playwright MCP는 기존 탭과 로그인을 공유하지 않는 별도 창을 엽니다. 저장하면 다음 Codex 시작부터 도구 승인을 요청합니다.",
   "settings.browserMissing": "Node.js 및 EXE 옆의 browser-host 폴더를 확인하세요.",
   "usage.limits": "사용량 한도",

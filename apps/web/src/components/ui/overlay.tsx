@@ -214,16 +214,21 @@ export function DialogPopup({
   children,
   className,
   showClose = true,
+  blur = true,
   position = "center",
 }: {
   children: React.ReactNode;
   className?: string;
   showClose?: boolean;
+  blur?: boolean;
   position?: "center" | "top";
 }) {
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Backdrop className="dialog-backdrop fixed inset-0 z-50 transition-all duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0" />
+      <DialogPrimitive.Backdrop className={cn(
+        "fixed inset-0 z-50",
+        blur ? "dialog-backdrop transition-all duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0" : "bg-background/80",
+      )} />
       <div
         className={cn(
           "pointer-events-none fixed inset-0 z-50 grid justify-items-center p-4",
@@ -232,7 +237,8 @@ export function DialogPopup({
       >
         <DialogPrimitive.Popup
           className={cn(
-            "dialog-glass pointer-events-auto relative row-start-2 flex max-h-full min-h-0 w-full max-w-lg min-w-0 flex-col rounded-2xl border text-popover-foreground outline-none transition-[scale,opacity] duration-200 data-ending-style:scale-98 data-ending-style:opacity-0 data-starting-style:scale-98 data-starting-style:opacity-0",
+            "pointer-events-auto relative row-start-2 flex max-h-full min-h-0 w-full max-w-lg min-w-0 flex-col rounded-2xl border text-popover-foreground outline-none",
+            blur ? "dialog-glass transition-[scale,opacity] duration-200 data-ending-style:scale-98 data-ending-style:opacity-0 data-starting-style:scale-98 data-starting-style:opacity-0" : "bg-popover shadow-lg",
             className,
           )}
         >

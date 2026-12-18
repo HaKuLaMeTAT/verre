@@ -289,6 +289,8 @@ export const de: Record<MessageKey, string> = {
   "settings.permissions": "Berechtigungen",
   "usage.dshBalance": "DSH-Guthaben",
   "usage.balanceUnavailable": "Guthaben nicht verfügbar",
+  "settings.computerHint": "Computer Use kann freigegebene Fenster erfassen und bedienen. Speichern und Codex neu starten.",
+  "settings.computerMissing": "Ordner computer-host neben der EXE und Codex-Pfad in runtime.txt prüfen.",
   "settings.browserHint": "Playwright MCP öffnet isolierte Fenster ohne vorhandene Tabs oder Anmeldungen. Nach dem Speichern fragt Codex ab dem nächsten Start vor der Nutzung um Erlaubnis.",
   "settings.browserMissing": "Node.js und den Ordner browser-host neben der EXE prüfen.",
   "usage.limits": "Ratenlimits",

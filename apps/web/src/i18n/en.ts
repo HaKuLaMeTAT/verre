@@ -287,6 +287,8 @@ export const en = {
   "settings.permissions": "Permissions",
   "usage.dshBalance": "DSH balance",
   "usage.balanceUnavailable": "Balance unavailable",
+  "settings.computerHint": "Computer Use can capture and control approved desktop apps. Save and restart Codex to apply.",
+  "settings.computerMissing": "Check computer-host next to the EXE and the Codex resources path in runtime.txt.",
   "settings.browserHint": "Playwright MCP opens isolated windows without existing tabs or logins. Save to request tool approval on the next Codex start.",
   "settings.browserMissing": "Check Node.js and the browser-host folder next to the EXE.",
   "usage.limits": "Rate limits",

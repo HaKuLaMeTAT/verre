@@ -403,7 +403,19 @@ impl Core {
                 _ = time::sleep(interval) => {},
                 _ = self.history_requested.notified() => {},
                 Some(()) = changed.recv() => {
-                    time::sleep(Duration::from_millis(350)).await;
+                    // Codex updates the rollout and multiple SQLite WALs during a
+                    // turn. Coalesce repeated scans without postponing the last one
+                    // indefinitely. Explicit refreshes bypass the cooldown.
+                    let mut delay = Duration::from_millis(350);
+                    if id == "codex" {
+                        if let Some(last) = state.last_scan {
+                            delay = delay.max(Duration::from_secs(3).saturating_sub(last.elapsed()));
+                        }
+                    }
+                    tokio::select! {
+                        _ = time::sleep(delay) => {},
+                        _ = self.history_requested.notified() => {},
+                    }
                     while changed.try_recv().is_ok() {}
                     requested = true;
                     if !disk_store {

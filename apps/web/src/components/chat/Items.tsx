@@ -556,6 +556,20 @@ function QuestionsForm({ item, questions, threadId, popup = false }: {
 }) {
   const [open, setOpen] = useState(true);
   const [sending, setSending] = useState(false);
+  const submitting = useRef(false);
+  const respond = async (resolution: Parameters<typeof actions.respond>[2]) => {
+    if (submitting.current) return;
+    submitting.current = true;
+    setSending(true);
+    if (popup) setOpen(false);
+    const accepted = await actions.respond(threadId, item.requestId, resolution);
+    // The resolved event unmounts this request. On error keep the same draft.
+    if (!accepted) {
+      submitting.current = false;
+      setSending(false);
+      if (popup) setOpen(true);
+    }
+  };
   const t = useT();
   const [answers, setAnswers] = useState<Record<string, string[]>>({});
   const [free, setFree] = useState<Record<string, string>>({});
@@ -577,12 +591,11 @@ function QuestionsForm({ item, questions, threadId, popup = false }: {
           const text = (free[question.id] ?? "").trim();
           result[question.id] = [...(answers[question.id] ?? []), ...(text ? [text] : [])];
         }
-        setSending(true);
-        void actions.respond(threadId, item.requestId, { type: "answered", answers: result }).finally(() => setSending(false));
+        void respond({ type: "answered", answers: result });
       }}
     >
       {questions.map((question) => (
-        <fieldset key={question.id} className="flex flex-col gap-1.5">
+        <fieldset key={question.id} disabled={sending} className="flex flex-col gap-1.5">
           <legend className="mb-1.5 text-sm">
             {question.header ? <span className="me-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">{question.header}</span> : null}
             <span className="text-foreground">{question.text}</span>
@@ -597,7 +610,7 @@ function QuestionsForm({ item, questions, threadId, popup = false }: {
                   aria-pressed={selected}
                   onClick={() => toggle(question, choice.label)}
                   className={cn(
-                    "flex min-w-0 flex-col items-start rounded-lg border px-2.5 py-1.5 text-left text-sm transition-colors",
+                    "flex min-w-0 flex-col items-start rounded-lg border px-2.5 py-1.5 text-left text-sm",
                     selected ? "border-primary/60 bg-primary/8 text-foreground ring-1 ring-primary/30" : "border-input bg-background/70 hover:bg-accent",
                   )}
                 >
@@ -631,7 +644,7 @@ function QuestionsForm({ item, questions, threadId, popup = false }: {
         <Button size="sm" type="submit" disabled={!complete || sending}>
           {t("request.submit")}
         </Button>
-        <Button size="sm" type="button" variant="ghost-muted" disabled={sending} onClick={() => void actions.respond(threadId, item.requestId, { type: "cancelled" })}>
+        <Button size="sm" type="button" variant="ghost-muted" disabled={sending} onClick={() => void respond({ type: "cancelled" })}>
           {t("request.dismiss")}
         </Button>
       </div>
@@ -641,13 +654,14 @@ function QuestionsForm({ item, questions, threadId, popup = false }: {
   // Closing the dialog only hides it. Keep drafts until the request resolves.
   return (
     <>
-      <Button className="w-full justify-start" variant="outline" onClick={() => setOpen(true)}>
-        <ShieldQuestionIcon className="size-4 shrink-0 text-primary" />
-        <span className="shrink-0">{t("request.waiting")}</span>
+      <Button className="w-full justify-start" disabled={sending} variant="outline" onClick={() => setOpen(true)}>
+        {sending ? <Spinner className="size-4" /> : <ShieldQuestionIcon className="size-4 shrink-0 text-primary" />}
+        <span className="shrink-0">{sending ? t("common.loading") : t("request.waiting")}</span>
         <span className="truncate text-muted-foreground">{questions[0]?.text}</span>
       </Button>
+      {/* Avoid re-blurring a streaming transcript on every frame in WebView2. */}
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogPopup className="max-h-[85dvh] w-[min(34rem,calc(100vw-2rem))] max-w-none">
+        <DialogPopup blur={false} className="max-h-[85dvh] w-[min(34rem,calc(100vw-2rem))] max-w-none">
           <DialogTitle className="flex items-center gap-2 border-b px-5 py-4 pe-12 text-base">
             <ShieldQuestionIcon className="size-5 text-primary" />
             {t("request.waiting")}

@@ -14,7 +14,7 @@ Types are defined in `crates/verre-proto` and generated for TypeScript into `app
   - response `{ "id": 1, "result": { ... } }` or `{ "id": 1, "error": { "code": "not_found", "message": "..." } }`
   - event `{ "event": "thread.event", "data": { ... } }`
 
-**No cookies.** The client presents its `session` string in `app.hello` on the WebSocket and as a bearer token on HTTP. Local sessions use `sessionStorage`. When the user keeps **Remember this browser** selected during HTTPS pairing, the web client uses origin-scoped `localStorage` so a new tab can reconnect. A temporary pairing uses `sessionStorage`. Both modes can fall back to memory if browser storage is unavailable. The client drops a rejected credential after HTTP `401`. A WebSocket must complete a valid `app.hello` within a few seconds, and every other method is refused until then. `Origin` and `Host` are still checked on every request and upgrade.
+**No cookies.** The client presents its `session` string in `app.hello` on the WebSocket and as a bearer token on HTTP. Local sessions use `sessionStorage`. When the user keeps **Remember this browser** selected during HTTPS pairing, the web client uses origin-scoped `localStorage` so a new tab can reconnect. A temporary pairing uses `sessionStorage`. Both modes can fall back to memory if browser storage is unavailable. The client drops a rejected credential after HTTP `401`. A WebSocket must complete a valid `app.hello` within 12 seconds locally or 4 seconds remotely. Every other method is refused until then. On reconnect the client can send `reconnectMs` in `app.hello` for diagnostics. It measures time since disconnection up to sending the new hello. `Origin` and `Host` are still checked on every request and upgrade.
 
 The web client gives each authentication request 15 seconds, including reading the response body. The local retry action keeps the launch token available across temporary errors. The pairing form keeps the code, device name and proposed session after a timeout. The first successful pairing consumes the code. Repeating the same proposal can recover that device while its session is valid, and a different proposal still needs a valid unused code. The host persists the device ID and a hash of its secret.
 
@@ -32,6 +32,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 |---|---|---|---|
 | `app.hello` | `HelloParams` | `AppInfo` | First call on every connection. |
 | `app.ping` | `Empty` | `Empty` | Checks that an authenticated connection can still receive replies. |
+| `agents.computerPaths` | `Empty` | `[string, string]` | Local Windows desktop only. Resolve the installed Codex Node runtime and the adjacent Computer Use adapter for the editable preset. Never launches tools or grants app access. |
 | `agents.browserPaths` | `Empty` | `[string, string, string]` | Local Windows desktop only. Resolve Node, the optional adjacent Playwright MCP CLI and the local output path for the editable Codex preset. Does not start a browser or change settings. |
 | `agents.dshBalance` | `Empty` | `DshBalance` | Local desktop only. On-demand balance from the installed DSH web card, decimal string and currency, cached for 60 seconds. |
 | `agents.list` | `Empty` | `AgentsResult` | Cached detection. |

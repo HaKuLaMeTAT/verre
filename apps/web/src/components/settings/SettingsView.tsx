@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { client } from "~/api/client";
-import { type BrowserHost, hasHost, toggleHost } from "./browserHost";
+import { type DesktopHost, hasHost, toggleHost } from "./browserHost";
 import type {
   AgentInfo,
   AgentSettings,
@@ -361,17 +361,19 @@ function AgentCard({
   const [args, setArgs] = useState(current.extraArgs.join("\n"));
   const windows = useStore((s) => s.app?.platform === "windows");
   const [resolving, setResolving] = useState(false);
-  const editHost = async (browser: BrowserHost) => {
+  const editHost = async (browser: DesktopHost) => {
     if (hasHost(args, browser)) {
       setArgs(toggleHost(args, browser));
       return;
     }
     setResolving(true);
     try {
-      const paths = await client().request("agents.browserPaths", {});
+      const paths = browser === "computer"
+        ? await client().request("agents.computerPaths", {})
+        : await client().request("agents.browserPaths", {});
       setArgs((value) => toggleHost(value, browser, paths));
     } catch {
-      toast.error(t("settings.browserMissing"));
+      toast.error(t(browser === "computer" ? "settings.computerMissing" : "settings.browserMissing"));
     } finally {
       setResolving(false);
     }
@@ -478,14 +480,15 @@ function AgentCard({
           {windows && agent.id === "codex" && !readOnly && !custom ? (
             <div className="flex flex-col gap-1.5">
               <div className="flex flex-wrap items-center gap-2">
-                {(["msedge", "chrome"] as const).map((browser) => (
+                {(["msedge", "chrome", "computer"] as const).map((browser) => (
                   <Button key={browser} size="sm" variant="outline" disabled={resolving}
                     aria-pressed={hasHost(args, browser)} onClick={() => void editHost(browser)}>
-                    {hasHost(args, browser) ? "− " : "+ "}{browser === "chrome" ? "Chrome" : "Browser (Edge)"}
+                    {hasHost(args, browser) ? "− " : "+ "}{browser === "computer" ? "Computer Use" : browser === "chrome" ? "Chrome" : "Browser (Edge)"}
                   </Button>
                 ))}
               </div>
               <span className="text-xs text-muted-foreground">{t("settings.browserHint")}</span>
+              <span className="text-xs text-muted-foreground">{t("settings.computerHint")}</span>
             </div>
           ) : null}
           <div className="flex justify-end">

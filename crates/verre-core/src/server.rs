@@ -8,7 +8,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -293,13 +293,14 @@ async fn handshake(
     state: &HttpState,
     host: RequestHost,
     connection: &mut rpc::Connection,
-) -> Option<auth::Client> {
+) -> Option<(auth::Client, Option<u64>)> {
     loop {
         let request = match socket.recv().await?.ok()? {
             Message::Text(text) => serde_json::from_str::<RpcRequest>(&text).ok()?,
             Message::Close(_) => return None,
             _ => continue,
         };
+        let recovery = request.params.get("reconnectMs").and_then(|v| v.as_u64());
         let client = (request.method == "app.hello")
             .then(|| serde_json::from_value::<HelloParams>(request.params.clone()).ok())
             .flatten()
@@ -328,7 +329,7 @@ async fn handshake(
             .await
             .ok()?;
         if connection.hello {
-            return client;
+            return client.map(|client| (client, recovery));
         }
     }
 }
@@ -360,6 +361,7 @@ fn is_priority_method(method: &str) -> bool {
     matches!(
         method,
         "app.ping"
+            | "threads.respond"
             | "app.presence"
             | "threads.close"
             | "prefs.get"
@@ -500,13 +502,29 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
     if *stopping.borrow() {
         return;
     }
-    let client = tokio::select! {
+    let started = Instant::now();
+    let local = matches!(host, RequestHost::Local);
+    let timeout = Duration::from_secs(if local { 12 } else { 4 });
+    let (client, recovery) = tokio::select! {
         _ = stopping.changed() => return,
-        result = tokio::time::timeout(Duration::from_secs(4), handshake(&mut socket, &state, host, &mut connection)) => {
-            let Ok(Some(client)) = result else { return };
-            client
+        result = tokio::time::timeout(timeout, handshake(&mut socket, &state, host, &mut connection)) => {
+            match result {
+                Ok(Some(client)) => client,
+                other => {
+                    if local {
+                        let reason = if other.is_err() { "timeout" } else { "closed before hello" };
+                        state.core.home.log(&format!("local WebSocket handshake {reason} after {}ms", started.elapsed().as_millis()));
+                    }
+                    return;
+                }
+            }
         }
     };
+    if local && !client.remote() {
+        let elapsed = started.elapsed().as_millis();
+        let recovered = recovery.map(|ms| format!(", recovery {ms}ms to hello")).unwrap_or_default();
+        state.core.home.log(&format!("local WebSocket handshake {elapsed}ms{recovered}"));
+    }
     let mut events = state.core.events.subscribe();
     let transport = if client.remote() { "remote" } else { "local" };
     let presence = state.core.presence_join(client.device_key());
@@ -538,6 +556,8 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
     ));
     let mut graceful_close = false;
     let mut writer_done = false;
+    let mut close_reason = "outbound queue closed";
+    let mut close_code = None;
     let mut resync_pending = false;
     loop {
         let mut completed = None;
@@ -546,9 +566,10 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
         let mut priority = false;
         let mut recoverable_broadcast = false;
         let message = tokio::select! {
-            _ = &mut invalidated => break,
-            _ = stopping.changed() => break,
+            _ = &mut invalidated => { close_reason = "session invalidated"; break; },
+            _ = stopping.changed() => { close_reason = "shutdown"; break; },
             _ = &mut writer => {
+                close_reason = "writer stopped";
                 writer_done = true;
                 break;
             }
@@ -567,17 +588,19 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
                 let incoming = match incoming {
                     Some(Ok(message)) => message,
                     Some(Err(_)) => {
-                        state.core.home.log(&format!("{transport} WebSocket receive failed"));
+                        close_reason = "receive failed";
                         break;
                     }
-                    None => break,
+                    None => { close_reason = "end of stream"; break; }
                 };
                 match incoming {
                     Message::Text(text) => {
                         let Ok(request) = serde_json::from_str::<RpcRequest>(&text) else {
+                            close_reason = "invalid request";
                             break;
                         };
                         if !client.valid(&state) {
+                            close_reason = "session expired";
                             break;
                         }
                         let self_revoke = request.method == "remote.revokeDevice"
@@ -623,9 +646,12 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
                         }
                     }
                     Message::Close(frame) => {
-                        if frame.is_some_and(|frame| frame.code == HEARTBEAT_TIMEOUT_CLOSE_CODE) {
-                            state.core.home.log(&format!("{transport} WebSocket client heartbeat timed out"));
-                        }
+                        close_code = frame.map(|f| f.code);
+                        close_reason = if close_code == Some(HEARTBEAT_TIMEOUT_CLOSE_CODE) {
+                            "client heartbeat timed out"
+                        } else {
+                            "peer closed"
+                        };
                         break;
                     }
                     _ => continue,
@@ -686,6 +712,7 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
                 }
                 res = priority_tx.send(Outgoing::CloseAfter(message)) => res.is_ok(),
             };
+            close_reason = "device revoked";
             graceful_close = sent;
             break;
         }
@@ -747,6 +774,10 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
         if failed {
             break;
         }
+    }
+    if local && !client.remote() || close_code == Some(HEARTBEAT_TIMEOUT_CLOSE_CODE) || close_reason == "receive failed" {
+        let code = close_code.map(|c| c.to_string()).unwrap_or_else(|| "none".into());
+        state.core.home.log(&format!("{transport} WebSocket {close_reason}, code={code}, lifetime={}ms", started.elapsed().as_millis()));
     }
     drop(priority_tx);
     drop(normal_tx);

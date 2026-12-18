@@ -92,6 +92,7 @@ struct Timeline {
     native_user_ids: HashMap<String, String>,
     confirmed_turn_ends: HashSet<String>,
     index_dirty: bool,
+    last_live_projection: Option<Instant>,
     /// Set when the agent could not replay the thread's past messages, so the items hold only
     /// what happened since it was opened. The index keeps what it held before and files these
     /// items under this key.
@@ -788,9 +789,16 @@ impl Thread {
     /// cover only part of the thread.
     pub(crate) fn take_projection(&self) -> Option<(ThreadSummary, Projection, Option<String>)> {
         let mut state = self.state.lock().unwrap();
-        if !std::mem::take(&mut state.index_dirty) {
+        if !state.index_dirty {
             return None;
         }
+        // During streaming a full projection replaces all search documents. Keep
+        // the dirty bit until the next checkpoint or the first tick after idle.
+        if state.active() && state.last_live_projection.is_some_and(|at| at.elapsed() < Duration::from_secs(8)) {
+            return None;
+        }
+        state.index_dirty = false;
+        state.last_live_projection = state.active().then(Instant::now);
         let projection = Projection::from_items(
             &state.summary,
             state.items.iter().map(|item| {
@@ -2260,6 +2268,7 @@ impl Timeline {
             native_user_ids: HashMap::new(),
             confirmed_turn_ends: HashSet::new(),
             index_dirty: false,
+            last_live_projection: None,
             history_part: None,
             options_live: false,
             options_revision: 0,

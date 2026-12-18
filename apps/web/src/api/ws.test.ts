@@ -178,7 +178,7 @@ describe("WsTransport", () => {
     expect(FakeWebSocket.instances).toHaveLength(4);
   });
 
-  it("extends heartbeat on server activity and closes with 4000 only after 8s silence", () => {
+  it("allows one quick recheck after 8s of silence before closing with 4000", () => {
     vi.useFakeTimers();
     const transport = createTransport();
     const socket = FakeWebSocket.instances[0]!;
@@ -195,12 +195,28 @@ describe("WsTransport", () => {
     expect(socket.sent).toHaveLength(2);
     expect(JSON.parse(socket.sent[1]!).method).toBe("app.ping");
 
-    // Still alive at 7.9s; closes with 4000 at 8s.
+    // A second ping at 8s gets two seconds to complete.
     vi.advanceTimersByTime(7_999);
     expect(transport.status()).toBe("open");
     vi.advanceTimersByTime(1);
+    expect(transport.status()).toBe("open");
+    expect(socket.sent).toHaveLength(3);
+    expect(JSON.parse(socket.sent[2]!).method).toBe("app.ping");
+    vi.advanceTimersByTime(2_000);
     expect(transport.status()).toBe("closed");
     expect(socket.closedWith).toBe(4000);
+  });
+
+  it.each([1, 2])("recovers when ping %s answers during the grace period", (which) => {
+    vi.useFakeTimers();
+    const transport = createTransport();
+    const socket = FakeWebSocket.instances[0]!;
+    completeHello(socket);
+    vi.advanceTimersByTime(33_500);
+    socket.receive(JSON.stringify({ id: JSON.parse(socket.sent[which]!).id, result: {} }));
+    vi.advanceTimersByTime(2_500);
+    expect(transport.status()).toBe("open");
+    expect(socket.sent).toHaveLength(3);
   });
 
   it("probes immediately on online event even right after recent server activity", () => {

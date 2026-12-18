@@ -289,6 +289,8 @@ export const zhHant: Record<MessageKey, string> = {
   "settings.permissions": "權限",
   "usage.dshBalance": "DSH 剩餘餘額",
   "usage.balanceUnavailable": "暫時無法取得餘額",
+  "settings.computerHint": "Computer Use 可擷取及操作授權的本機視窗。儲存後於下次啟動 Codex 生效。",
+  "settings.computerMissing": "請檢查 EXE 旁的 computer-host 與 runtime.txt 中的 Codex 資源路徑。",
   "settings.browserHint": "Playwright MCP 使用獨立視窗，不共用現有分頁與登入狀態。儲存參數後，新啟動的 Codex 會要求核准工具。",
   "settings.browserMissing": "請檢查 Node.js 和 EXE 旁的 browser-host 資料夾。",
   "usage.limits": "配額限制",

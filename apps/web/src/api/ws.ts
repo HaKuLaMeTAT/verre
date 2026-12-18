@@ -20,6 +20,7 @@ const STABLE_CONNECTION_MS = 15_000;
 const CONNECT_TIMEOUT_MS = 12_000;
 const HEARTBEAT_INTERVAL_MS = 25_000;
 const HEARTBEAT_TIMEOUT_MS = 8_000;
+const HEARTBEAT_RECHECK_MS = 2_000;
 const HEARTBEAT_ACTIVITY_GRACE_MS = 2_000;
 const HEARTBEAT_TIMEOUT_CLOSE_CODE = 4000;
 const AUTH_TIMEOUT_MS = 15_000;
@@ -59,6 +60,8 @@ export class WsTransport implements Transport {
   private checkTimer: ReturnType<typeof setTimeout> | null = null;
   private stableTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatId: number | null = null;
+  private recheckId: number | null = null;
+  private disconnectedAt: number | null = null;
   private lastActivityAt = 0;
   private decoding: Promise<void> | null = null;
   private readonly gzip = supportsGzipDecompression();
@@ -164,9 +167,17 @@ export class WsTransport implements Transport {
 
   private armHeartbeatTimeout(socket: WebSocket) {
     this.setCheckTimer(() => {
+      if (this.socket !== socket || this.heartbeatId === null) return;
+      if (this.recheckId === null && socket.readyState === WebSocket.OPEN) {
+        // Either reply is sufficient, including a late reply to the original ping.
+        this.recheckId = this.nextId++;
+        this.armHeartbeatTimeout(socket);
+        socket.send(JSON.stringify({ id: this.recheckId, method: "app.ping", params: {} }));
+        return;
+      }
       console.warn("Verre WebSocket heartbeat timed out");
       this.disconnect(socket, HEARTBEAT_TIMEOUT_CLOSE_CODE);
-    }, HEARTBEAT_TIMEOUT_MS);
+    }, this.recheckId === null ? HEARTBEAT_TIMEOUT_MS : HEARTBEAT_RECHECK_MS);
   }
 
   private noteActivity(socket: WebSocket) {
@@ -194,6 +205,8 @@ export class WsTransport implements Transport {
   private disconnect(socket: WebSocket, closeCode?: number) {
     if (this.socket !== socket) return;
     this.socket = null;
+    if (this.everOpened) this.disconnectedAt ??= performance.now();
+    this.recheckId = null;
     this.heartbeatId = null;
     this.decoding = null;
     if (this.checkTimer !== null) clearTimeout(this.checkTimer);
@@ -231,6 +244,10 @@ export class WsTransport implements Transport {
             if (this.socket === socket && this.current === "open") this.attempts = 0;
           }, STABLE_CONNECTION_MS);
           const reconnected = this.everOpened;
+          if (this.disconnectedAt !== null) {
+            console.info("Verre WebSocket recovered in", Math.round(performance.now() - this.disconnectedAt), "ms");
+            this.disconnectedAt = null;
+          }
           this.everOpened = true;
           const queued = this.queue;
           this.queue = [];
@@ -249,7 +266,9 @@ export class WsTransport implements Transport {
       const params: HelloParams = this.gzip
         ? { ...helloParams, compression: ["gzip"] }
         : helloParams;
-      socket.send(JSON.stringify({ id, method: "app.hello", params }));
+      const hello = this.disconnectedAt === null ? params
+        : { ...params, reconnectMs: Math.round(performance.now() - this.disconnectedAt) };
+      socket.send(JSON.stringify({ id, method: "app.hello", params: hello }));
     };
     socket.onmessage = (message) => {
       if (this.socket !== socket) return;
@@ -308,7 +327,8 @@ export class WsTransport implements Transport {
       return;
     }
     if (typeof frame.id === "number") {
-      if (frame.id === this.heartbeatId) {
+      if (frame.id === this.heartbeatId || frame.id === this.recheckId) {
+        this.recheckId = null;
         this.heartbeatId = null;
         this.setCheckTimer(() => this.heartbeat(socket), HEARTBEAT_INTERVAL_MS);
         return;
