@@ -154,6 +154,7 @@ export const ko: Record<MessageKey, string> = {
   "item.delegatedTo": "{agent}에게 위임됨",
   "item.launchFailed": "시작한 명령이 실패했습니다",
   "item.inspect": "살펴보기 →",
+  "group.details": "작업 세부 정보",
   "group.worked": "작업 · {n}단계",
   "group.approved": "자동 승인 · {n}건",
   "group.workedOne": "작업 · 1단계",

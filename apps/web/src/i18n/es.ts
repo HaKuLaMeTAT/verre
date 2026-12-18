@@ -154,6 +154,7 @@ export const es: Record<MessageKey, string> = {
   "item.delegatedTo": "Delegado a {agent}",
   "item.launchFailed": "Falló el comando que la inició",
   "item.inspect": "Ver →",
+  "group.details": "Detalles de actividad",
   "group.worked": "Trabajó · {n} pasos",
   "group.approved": "Aprobaciones automáticas · {n}",
   "group.workedOne": "Trabajó · 1 paso",

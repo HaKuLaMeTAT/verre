@@ -91,6 +91,29 @@ pub async fn exercise() {
         .unwrap()
         .contains("Codex thread/revert"));
 
+    // 本地已显示但原生尚未产生用户消息。模拟外部新增一轮，再恢复为原始现场。
+    client.call("threads.send", json!({
+        "threadId":THREAD_ID,"content":[{"type":"text","text":"Stop early"}]
+    })).await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let stopped = loop {
+        assert!(std::time::Instant::now() < deadline, "missing stopped placeholder");
+        let snapshot = client.call("threads.open", thread.clone()).await;
+        if snapshot["items"].as_array().is_some_and(|items| items.len() == 6)
+            && snapshot["thread"]["status"] == "idle"
+        {
+            break snapshot;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    };
+    let edit = json!({"threadId": THREAD_ID, "beforeTurnId":"interrupted",
+                      "lastSeenUserMessageId":stopped["items"][4]["id"]});
+    let changed = temp.path().join("changed");
+    fs::write(&changed, "").unwrap();
+    assert_eq!(client.request("threads.rollback", edit.clone()).await["error"]["code"], "bad_request");
+    fs::remove_file(changed).unwrap();
+    assert_eq!(client.call("threads.rollback", edit).await["items"], json!(items));
+    client.events.clear();
     client
         .call(
             "threads.send",
@@ -209,6 +232,7 @@ pub fn fake() {
     let saved = env::var_os("VERRE_FAKE_CODEX_REMAINING").unwrap();
     let mut remaining = fs::read_to_string(&saved).map_or(2, |value| value.parse().unwrap());
     let mut loaded = false;
+    let mut interrupted = false;
     let mut stdout = io::stdout().lock();
     let mut send = |response: Value| {
         writeln!(stdout, "{response}").unwrap();
@@ -237,6 +261,24 @@ pub fn fake() {
             }
             "thread/turns/list" => {
                 assert_eq!(params["threadId"], NATIVE_ID);
+                if params["sortDirection"] == "desc" {
+                    assert_eq!(params["itemsView"], "full");
+                    assert_eq!(params["limit"], 1);
+                    let changed = std::path::Path::new(&saved).with_file_name("changed").exists();
+                    let id = if changed { "later" } else { "interrupted" };
+                    let result = if interrupted {
+                        json!({"data":[{"id":id,"status":"interrupted","itemsView":"full","items":[]}]})
+                    } else if params["cursor"].is_null() {
+                        json!({"data":[{"id":"empty","status":"completed","itemsView":"full","items":[]}],
+                            "nextCursor":"older"})
+                    } else {
+                        assert_eq!(params["cursor"], "older");
+                        json!({"data":[{"id":format!("turn-{remaining}"),"status":"completed","itemsView":"full",
+                            "items":[{"type":"userMessage","id":format!("user-{remaining}")}]}]})
+                    };
+                    send(json!({"id":message["id"],"result":result}));
+                    continue;
+                }
                 let turns = (1..=remaining)
                     .map(|index| json!({"id": format!("turn-{index}"), "status": "completed"}))
                     .collect::<Vec<_>>();
@@ -244,11 +286,13 @@ pub fn fake() {
             }
             "thread/items/list" => {
                 assert_eq!(params["threadId"], NATIVE_ID);
-                let turn_id = params["turnId"].as_str().unwrap();
-                let index: usize = turn_id.strip_prefix("turn-").unwrap().parse().unwrap();
-                assert!(index <= remaining);
-                json!({"data": [{"item": {"type":"userMessage", "id": format!("user-{index}"),
-                    "content": [{"type":"text", "text": format!("Message {index}")}]}}]})
+                assert!(params.get("turnId").is_none());
+                let entries = (1..=remaining).map(|index| json!({
+                    "turnId":format!("turn-{index}"),
+                    "item":{"type":"userMessage","id":format!("user-{index}"),
+                        "content":[{"type":"text","text":format!("Message {index}")}]}
+                })).collect::<Vec<_>>();
+                json!({"data":entries,"nextCursor":null})
             }
             "thread/resume" => {
                 assert_eq!(
@@ -262,6 +306,16 @@ pub fn fake() {
             "turn/start" => {
                 assert!(loaded);
                 assert_eq!(params["threadId"], NATIVE_ID);
+                if params["input"][0]["text"] == "Stop early" {
+                    interrupted = true;
+                    let turn = json!({"id":"interrupted","status":"inProgress"});
+                    send(json!({"id":message["id"],"result":{"turn":turn}}));
+                    send(json!({"method":"turn/started","params":{"threadId":NATIVE_ID,"turn":turn}}));
+                    send(json!({"method":"turn/completed","params":{"threadId":NATIVE_ID,
+                        "turn":{"id":"interrupted","status":"interrupted"}}}));
+                    continue;
+                }
+                interrupted = false;
                 remaining += 1;
                 let turn = format!("turn-{remaining}");
                 fs::write(&saved, remaining.to_string()).unwrap();
@@ -280,6 +334,7 @@ pub fn fake() {
             }
             "thread/revert" => {
                 assert!(loaded);
+                assert!(!interrupted, "must not revert a local placeholder");
                 let target = params["beforeTurnId"].as_str().unwrap();
                 assert_eq!(
                     params,

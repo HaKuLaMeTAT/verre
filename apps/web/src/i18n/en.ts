@@ -152,6 +152,7 @@ export const en = {
   "item.delegatedTo": "Delegated to {agent}",
   "item.launchFailed": "The command that started it failed",
   "item.inspect": "Inspect →",
+  "group.details": "Activity details",
   "group.worked": "Worked · {n} steps",
   "group.approved": "Auto-approved · {n}",
   "group.workedOne": "Worked · 1 step",

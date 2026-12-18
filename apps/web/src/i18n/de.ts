@@ -154,6 +154,7 @@ export const de: Record<MessageKey, string> = {
   "item.delegatedTo": "Delegiert an {agent}",
   "item.launchFailed": "Der startende Befehl ist fehlgeschlagen",
   "item.inspect": "Prüfen →",
+  "group.details": "Aktivitätsdetails",
   "group.worked": "Gearbeitet · {n} Schritte",
   "group.approved": "Automatisch genehmigt · {n}",
   "group.workedOne": "Gearbeitet · 1 Schritt",

@@ -10,7 +10,7 @@ use std::{
 
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use verre_agent_api::{
-    AgentError, ItemDraft, Result, Session, SessionEvent, StartRequest, Transcript,
+    AgentError, ItemDraft, LiveRollback, Result, Session, SessionEvent, StartRequest, Transcript,
 };
 use verre_proto::{rpc::*, *};
 
@@ -1884,9 +1884,24 @@ impl Thread {
             })
             .await?
         } else {
-            false
+            LiveRollback::Detach
         };
-        if !edited {
+        if matches!(edited, LiveRollback::LocalOnly) {
+            // 只撤下本地占位及其结束标记，保留前一轮的索引、用量和原生记录。
+            {
+                let mut state = self.state.lock().unwrap();
+                state.check_rollback(params)?;
+                state.discard_interrupted_placeholder(params)?;
+                state.events.clear();
+                state.seq += 1;
+                state.index_dirty = true;
+                state.update_status();
+                core.thread_changed(state.summary.clone());
+                core.publish(ServerEvent::AppResync {});
+            }
+            return Ok(self.snapshot(None));
+        }
+        if matches!(edited, LiveRollback::Detach) {
             self.release(Release::Edit(params)).await?;
             self.state.lock().unwrap().check_rollback(params)?;
             core.user_agent_call_on(&registry, &summary.agent_id, || {
@@ -2308,6 +2323,27 @@ impl Timeline {
             ));
         }
         Ok(self.summary.clone())
+    }
+
+    fn discard_interrupted_placeholder(&mut self, params: &ThreadRollbackParams) -> Result<()> {
+        let changed = || bad_request("The conversation changed. Reopen the message and try again");
+        let start = *self.by_id.get(&params.last_seen_user_message_id).ok_or_else(changed)?;
+        let tail = &self.items[start..];
+        if tail.len() < 2
+            || self.native_user_ids.contains_key(&params.last_seen_user_message_id)
+            || !tail.iter().all(|item| item.turn_id.as_ref() == Some(&params.before_turn_id))
+            || !matches!(tail.last().map(|item| &item.kind), Some(ItemKind::TurnEnd {
+                stop_reason: StopReason::Cancelled, ..
+            }))
+            || !tail[1..tail.len() - 1].iter().all(|item| matches!(item.kind, ItemKind::Notice { .. }))
+        {
+            return Err(changed());
+        }
+        for item in self.items.drain(start..) {
+            self.by_id.remove(&item.id);
+            self.confirmed_turn_ends.remove(&item.id);
+        }
+        Ok(())
     }
 
     fn check_rollback(&self, params: &ThreadRollbackParams) -> Result<()> {

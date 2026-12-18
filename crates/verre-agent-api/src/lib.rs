@@ -688,6 +688,13 @@ pub fn clean_title(text: &str) -> Option<String> {
     (!title.is_empty()).then_some(title)
 }
 
+pub enum LiveRollback {
+    Detach,
+    Reverted,
+    /// Only a local placeholder was visible. The agent confirmed the stopped turn has no items.
+    LocalOnly,
+}
+
 #[async_trait]
 pub trait Session: Send + Sync + 'static {
     fn native_id(&self) -> &str;
@@ -722,14 +729,14 @@ pub trait Session: Send + Sync + 'static {
             "Agent does not support side questions",
         ))
     }
-    /// Return false only when the agent requires detached history editing.
+    /// Only Detach allows the caller to release the session and retry offline.
     async fn rollback_live(
         &self,
         _before_turn_id: &str,
         _last_seen_user_message_id: &str,
         _confirm_background: bool,
-    ) -> Result<bool> {
-        Ok(false)
+    ) -> Result<LiveRollback> {
+        Ok(LiveRollback::Detach)
     }
     /// Can this idle subscription be removed while the shared process tree stays live?
     async fn can_unsubscribe_idle(&self) -> bool {

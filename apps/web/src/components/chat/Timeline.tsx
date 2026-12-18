@@ -352,8 +352,18 @@ function plural(t: Translate, n: number, one: MessageKey, many: MessageKey) {
   return n === 1 ? t(one) : t(many, { n });
 }
 
+// 只把实际工具调用计为执行步骤。思考片段、进度文字和审批在展开后仍可查看。
+function workTools(items: Item[]) {
+  return items.filter((item): item is ItemOf<"tool_call"> => item.type === "tool_call" && item.kind !== "think");
+}
+
+function workLabel(items: Item[], count: number, t: Translate, live: boolean) {
+  if (count) return live ? plural(t, count, "group.completedOne", "group.completed") : plural(t, count, "group.workedOne", "group.worked");
+  return items.every(isApprovedReview) ? t("group.approved", { n: items.length }) : t("group.details");
+}
+
 function workSummary(items: Item[], t: Translate): ReactNode[] {
-  const tools = items.filter((item): item is ItemOf<"tool_call"> => item.type === "tool_call");
+  const tools = workTools(items);
   const count = (kinds: string[]) => tools.filter((tool) => kinds.includes(tool.kind)).length;
   const read = count(["read", "search"]);
   const edits = tools.filter((tool) => ["edit", "delete", "move"].includes(tool.kind));
@@ -366,9 +376,7 @@ function workSummary(items: Item[], t: Translate): ReactNode[] {
     additions += stats.additions;
     deletions += stats.deletions;
   }
-  const steps = items.filter((item) => !isApprovedReview(item)).length;
-  if (!steps) return [t("group.approved", { n: items.length })];
-  const parts: ReactNode[] = [plural(t, steps, "group.workedOne", "group.worked")];
+  const parts: ReactNode[] = [workLabel(items, tools.length, t, false)];
   const failure = failureSummary(items, t);
   if (failure) parts.push(failure);
   if (read) parts.push(plural(t, read, "group.readOne", "group.read"));
@@ -445,7 +453,7 @@ function WorkGroup({ items, live, threadId }: { items: Item[]; live: boolean; th
     const done = items.slice(0, -1);
     const current = items.at(-1)!;
     const failure = failureSummary(done, t);
-    const steps = done.filter((item) => !isApprovedReview(item)).length;
+    const steps = workTools(done).length;
     return (
       <div data-work-group="live">
         <WorkLogRow
@@ -454,7 +462,7 @@ function WorkGroup({ items, live, threadId }: { items: Item[]; live: boolean; th
           onToggle={() => setOpen(!open)}
           label={
             <span className="text-secondary-label">
-              {steps ? plural(t, steps, "group.completedOne", "group.completed") : t("group.approved", { n: done.length })}
+              {workLabel(done, steps, t, true)}
               {failure ? (
                 <>
                   <span className="text-muted-foreground/60"> · </span>

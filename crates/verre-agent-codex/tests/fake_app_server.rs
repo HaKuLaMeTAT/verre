@@ -290,6 +290,29 @@ fn app_server() {
                 json!({"turn": {"id": "turn-other", "status": "inProgress"}})
             }
             "turn/steer" => {
+                if let Some(text) = params["input"][0]["text"].as_str()
+                    .and_then(|text| text.strip_prefix("<send_user_message_question_reply>\n"))
+                {
+                    assert_eq!(params["expectedTurnId"], "turn-1");
+                    let answers: Value = serde_json::from_str(
+                        text.strip_suffix("\n</send_user_message_question_reply>").unwrap()
+                    ).unwrap();
+                    assert_eq!(answers, json!([
+                        {"questionItemId":json!(["request_user_input_async","call-async",0]).to_string(),
+                         "question":"Select", "answer":"Second"},
+                        {"questionItemId":json!(["request_user_input_async","call-async",1]).to_string(),
+                         "question":"Notes", "answer":"自定义"}
+                    ]));
+                    send(json!({"id":message["id"],"result":{"turnId":"turn-1"}}));
+                    continue;
+                }
+                for method in ["item/started", "item/completed"] {
+                    send(event(method, json!({"threadId":"thread-1","turnId":"turn-1","item":{
+                        "type":"agentMessage","id":"call-async","delivery":"async","phase":"final_answer",
+                        "text":"Select / Notes","questions":[{"title":"Select","options":["First","Second"]},
+                        {"title":"Notes","options":null}]
+                    }})));
+                }
                 assert_eq!(
                     params,
                     &json!({"threadId": "thread-1", "expectedTurnId": "turn-1", "input": [
@@ -336,19 +359,19 @@ fn app_server() {
                 json!({"data": [{"id": "history-turn", "status": "completed"}]})
             }
             "thread/items/list" => {
-                assert_eq!(params["turnId"], "history-turn");
+                assert!(params.get("turnId").is_none());
                 assert_eq!(params["sortDirection"], "asc");
                 if params["cursor"] == "items-next" {
                     json!({"data": [
-                        {"item": {"type": "fileChange", "id": "history-edit", "status": "completed",
+                        {"turnId": "history-turn", "item": {"type": "fileChange", "id": "history-edit", "status": "completed",
                             "changes": [{"path": "foo.rs", "kind": {"type": "add"}, "diff": "added"}]}},
-                        {"item": {"type": "collabAgentToolCall", "id": "history-agent", "status": "completed",
+                        {"turnId": "history-turn", "item": {"type": "collabAgentToolCall", "id": "history-agent", "status": "completed",
                             "tool": "spawnAgent", "receiverThreadIds": ["child"]}},
                     ]})
                 } else {
                     json!({"data": [
-                        {"item": {"type": "userMessage", "id": "history-user", "content": [{"type": "text", "text": "saved"}]}},
-                        {"item": {"type": "agentMessage", "id": "empty", "text": ""}}
+                        {"turnId": "history-turn", "item": {"type": "userMessage", "id": "history-user", "content": [{"type": "text", "text": "saved"}]}},
+                        {"turnId": "history-turn", "item": {"type": "agentMessage", "id": "empty", "text": ""}}
                     ], "nextCursor": "items-next"})
                 }
             }
@@ -709,6 +732,24 @@ async fn test_adapter() {
         .iter()
         .any(|option| option.id == "effort" && option.current_value == "high"));
     first.send(vec![text("steer exactly")]).await.unwrap();
+    loop {
+        if let SessionEvent::Item(item) = recv(&mut events).await {
+            if item.id == "call-async" {
+                let ItemKind::Request(request) = item.kind else { panic!("expected async dialog") };
+                let RequestBody::Questions { questions } = request.body else { panic!("expected questions") };
+                assert_eq!(questions.len(), 2);
+                assert_eq!(questions[0].choices[1].label, "Second");
+                assert!(questions[1].allow_free_text);
+                let resolution = RequestResolution::Answered { answers: BTreeMap::from([
+                    (questions[0].id.clone(), vec!["Second".into()]),
+                    (questions[1].id.clone(), vec!["自定义".into()]),
+                ]) };
+                first.respond(&request.request_id, resolution.clone()).await.unwrap();
+                assert!(first.respond(&request.request_id, resolution).await.is_err());
+                break;
+            }
+        }
+    }
     first.interrupt().await.unwrap();
     let mut merged_usage = false;
     loop {

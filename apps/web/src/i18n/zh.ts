@@ -154,6 +154,7 @@ export const zh: Record<MessageKey, string> = {
   "item.delegatedTo": "委派给 {agent}",
   "item.launchFailed": "启动它的命令失败了",
   "item.inspect": "查看 →",
+  "group.details": "处理详情",
   "group.worked": "已执行 {n} 步",
   "group.approved": "自动审批通过 · {n} 次",
   "group.workedOne": "已执行 1 步",

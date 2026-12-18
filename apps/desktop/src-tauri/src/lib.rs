@@ -3,6 +3,8 @@ mod core;
 mod files;
 mod fonts;
 mod updater;
+#[cfg(target_os = "windows")]
+mod portable_notify;
 
 use std::error::Error;
 use std::ffi::OsStr;
@@ -345,6 +347,8 @@ fn core_window(
     }
     if let Some(mut notifications) = handle.notify_rx {
         let app_for_action = app.clone();
+        #[cfg(target_os = "windows")]
+        let portable_core = handle.embedded_core.clone();
         let core_for_action = handle.embedded_core;
         let _ = app.notification().on_action(move |performed| {
             show_main_window(&app_for_action);
@@ -363,6 +367,11 @@ fn core_window(
             loop {
                 match notifications.recv().await {
                     Ok(params) => {
+                        #[cfg(target_os = "windows")]
+                        if portable_notify::is_portable() {
+                            portable_notify::show(&app, portable_core.clone(), params);
+                            continue;
+                        }
                         let mut builder = app
                             .notification()
                             .builder()

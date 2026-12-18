@@ -6,7 +6,7 @@ use std::{
 use serde_json::{json, Value};
 use tokio::sync::Mutex as AsyncMutex;
 use verre_agent_api::{
-    async_trait, jsonrpc::Id, AgentError, EventSink, ItemDraft, Result, Session, SessionEvent,
+    async_trait, jsonrpc::Id, AgentError, EventSink, ItemDraft, LiveRollback, Result, Session, SessionEvent,
     WireLog,
 };
 use verre_proto::{
@@ -48,6 +48,7 @@ struct State {
     reasoning: HashMap<String, BTreeMap<(bool, u64), String>>,
     pending: HashMap<String, Pending>,
     pending_users: VecDeque<String>,
+    interrupted_user: Option<String>,
     user_aliases: HashMap<String, String>,
 }
 
@@ -359,7 +360,23 @@ impl Live {
                     return;
                 }
                 let confirmed = state.active.as_deref() == id;
+                // 异步提问不会阻塞模型。结束后不能再把答案投递到另一轮。
+                let expired: Vec<_> = state.pending.extract_if(|_, pending| {
+                    pending.is_async() && pending.item.turn_id.as_deref() == id
+                }).map(|(_, pending)| pending).collect();
+                for pending in expired {
+                    self.emit(SessionEvent::Item(pending.resolved(RequestResolution::Cancelled)));
+                }
                 state.last_completed = id.map(str::to_owned);
+                if confirmed {
+                    // 快速停止时 Codex 可能根本没保存 userMessage，不能把下一轮映射到旧占位。
+                    state.interrupted_user = if turn["status"] == "interrupted" {
+                        state.pending_users.pop_front()
+                    } else {
+                        None
+                    };
+                    state.pending_users.clear();
+                }
                 let usage = (state.usage_turn.as_deref() == id)
                     .then(|| state.usage.last_turn.clone())
                     .flatten();
@@ -517,6 +534,20 @@ impl Live {
     }
 
     fn item_update(&self, state: &mut State, raw: &Value, turn: Option<&str>, started: bool) {
+        if turn == state.active.as_deref() {
+            if let Some(pending) = turn.and_then(|turn| Pending::async_questions(raw, turn)) {
+                // started 和 completed 包含相同问题。只在 completed 投递一次，避免弹窗重复。
+                if !started {
+                    let key = format!("async:{}", pending.item.id);
+                    if !state.pending.contains_key(&key) {
+                        self.emit(SessionEvent::Item(pending.item.clone()));
+                        state.pending.insert(key, pending);
+                        self.emit(SessionEvent::Status(ThreadStatus::AwaitingInput));
+                    }
+                }
+                return;
+            }
+        }
         let Some(mut item) = mapping::item(raw, turn, started) else {
             if !started && raw["type"] == "agentMessage" {
                 if let Some(mut item) = raw["id"].as_str().and_then(|id| state.items.remove(id)) {
@@ -531,6 +562,8 @@ impl Live {
         if matches!(item.kind, ItemKind::UserMessage { .. }) {
             let alias = if let Some(existing) = state.user_aliases.get(&item.id).cloned() {
                 Some(existing)
+            } else if turn.is_some() && turn == state.last_completed.as_deref() {
+                None
             } else if let Some(local) = state.pending_users.pop_front() {
                 state.user_aliases.insert(item.id.clone(), local.clone());
                 self.emit(SessionEvent::UserMessageAlias {
@@ -832,7 +865,7 @@ impl Session for Live {
 
     async fn respond(&self, request_id: &str, resolution: RequestResolution) -> Result<()> {
         let _response = self.responses.lock().await;
-        let (id, payload) = {
+        let (id, payload, async_turn) = {
             let mut state = self.state.lock().unwrap();
             check_open(&state)?;
             let pending = state.pending.get_mut(request_id).ok_or_else(|| {
@@ -840,15 +873,22 @@ impl Session for Live {
             })?;
             let payload = pending.payload(&resolution)?;
             pending.responding = true;
-            (pending.id.clone(), payload)
+            let async_turn = pending.item.turn_id.clone().filter(|_| pending.is_async());
+            (pending.id.clone(), payload, async_turn)
         };
-        let reply = self.app.peer.respond(id, Ok(payload)).await;
+        let reply = match async_turn {
+            Some(_) if payload.is_null() => Ok(()),
+            Some(turn) => self.app.call("turn/steer", json!({
+                "threadId":self.id, "expectedTurnId":turn, "input":payload,
+            })).await.map(|_| ()),
+            None => self.app.peer.respond(id, Ok(payload)).await.map_err(transport_error),
+        };
         let mut state = self.state.lock().unwrap();
         if let Err(error) = reply {
             if let Some(pending) = state.pending.get_mut(request_id) {
                 pending.responding = false;
             }
-            return Err(transport_error(error));
+            return Err(error);
         }
         if let Some(pending) = state.pending.remove(request_id) {
             self.emit(SessionEvent::Item(pending.resolved(resolution)));
@@ -862,7 +902,7 @@ impl Session for Live {
         before_turn_id: &str,
         last_seen_user_message_id: &str,
         confirm_background: bool,
-    ) -> Result<bool> {
+    ) -> Result<LiveRollback> {
         let _operation = self.operations.lock().await;
         let _response = self.responses.lock().await;
         if !confirm_background && !self.terminals_clear().await {
@@ -871,17 +911,24 @@ impl Session for Live {
                 "Could not rule out active background terminals for this thread",
             ));
         }
-        {
+        let local = {
             let state = self.state.lock().unwrap();
             check_open(&state)?;
             if state.active.is_some() || !state.pending.is_empty() {
                 return Err(AgentError::new(ErrorCode::Busy, "Codex thread is busy"));
             }
+            state.last_completed.as_deref() == Some(before_turn_id)
+                && state.interrupted_user.as_deref() == Some(last_seen_user_message_id)
+        };
+        if local {
+            self.app.check_edit_tail(&self.id, Some(before_turn_id), last_seen_user_message_id).await?;
+            return Ok(LiveRollback::LocalOnly);
         }
         self.app.revert(&self.id, before_turn_id, last_seen_user_message_id).await?;
         let mut state = self.state.lock().unwrap();
         state.revision += 1;
         state.last_completed = None;
+        state.interrupted_user = None;
         state.items.clear();
         state.reasoning.clear();
         state.user_aliases.clear();
@@ -891,7 +938,7 @@ impl Session for Live {
             rate_limits: state.usage.rate_limits.clone(),
             ..ThreadUsage::default()
         };
-        Ok(true)
+        Ok(LiveRollback::Reverted)
     }
 
     async fn can_unsubscribe_idle(&self) -> bool {

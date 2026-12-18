@@ -957,17 +957,47 @@ impl App {
             .and_then(Weak::upgrade)
     }
 
-    async fn revert(&self, native_id: &str, before_turn_id: &str, last_seen_user_message_id: &str) -> Result<()> {
-        let transcript = self.transcript(native_id).await?;
-        let latest = transcript
-            .items
-            .iter()
-            .rfind(|item| matches!(item.kind, ItemKind::UserMessage { .. }));
-        if !latest.is_some_and(|item| item.id == last_seen_user_message_id) {
-            return Err(bad_request(
-                "The conversation changed. Reopen the message and try again",
-            ));
+    // 取完整末轮，不能把 notLoaded 或 summary 里的空数组当成空消息。
+    // 未建索引的旧历史支持 turns/list，但可能拒绝 items/list。
+    async fn check_edit_tail(
+        &self,
+        thread_id: &str,
+        empty_interruption: Option<&str>,
+        last_user_id: &str,
+    ) -> Result<()> {
+        let mut params = json!({
+            "threadId": thread_id, "itemsView": "full", "sortDirection": "desc",
+            "limit": 1, "deferImages": true,
+        });
+        loop {
+            let page = self.call("thread/turns/list", params.clone()).await?;
+            let turn = &page["data"][0];
+            if turn["itemsView"] != "full" || turn["status"] == "inProgress" {
+                break;
+            }
+            let Some(items) = turn["items"].as_array() else { break };
+            if let Some(expected) = empty_interruption {
+                if turn["id"] == expected && turn["status"] == "interrupted" && items.is_empty() {
+                    return Ok(());
+                }
+                break;
+            }
+            // 注意同一轮内可有多次插话，按原生顺序找最后一条。
+            if let Some(user) = items.iter().rfind(|i| i["type"] == "userMessage") {
+                if user["id"] == last_user_id {
+                    return Ok(());
+                }
+                break;
+            }
+            let Some(cursor) = mapping::string(&page, "nextCursor") else { break };
+            if params["cursor"] == cursor { break; }
+            params["cursor"] = json!(cursor);
         }
+        Err(bad_request("The conversation changed. Reopen the message and try again"))
+    }
+
+    async fn revert(&self, native_id: &str, before_turn_id: &str, last_seen_user_message_id: &str) -> Result<()> {
+        self.check_edit_tail(native_id, None, last_seen_user_message_id).await?;
         self.call(
             "thread/revert",
             json!({"threadId": native_id, "beforeTurnId": before_turn_id}),
@@ -981,20 +1011,26 @@ impl App {
         let turns = catalog::pages(self, "thread/turns/list", json!({
             "threadId": thread_id, "itemsView": "notLoaded", "sortDirection": "asc", "limit": 64,
         })).await?;
+        // 按整条会话分页，避免回退后再次为每一轮单独发起请求。
+        let mut by_turn = HashMap::<String, Vec<Value>>::new();
+        if !turns.is_empty() {
+            for entry in catalog::pages(self, "thread/items/list", json!({
+                "threadId": thread_id, "sortDirection": "asc", "limit": 100,
+            })).await? {
+                let id = mapping::string(&entry, "turnId").ok_or_else(|| unavailable("Missing Codex turn ID"))?;
+                by_turn.entry(id).or_default().push(entry);
+            }
+        }
         let mut transcript = Transcript::default();
         for turn in turns {
             let Some(turn_id) = turn["id"].as_str() else {
                 continue;
             };
-            let entries = catalog::pages(
-                self,
-                "thread/items/list",
-                json!({
-                    "threadId": thread_id, "turnId": turn_id, "sortDirection": "asc", "limit": 100,
-                }),
-            )
-            .await?;
             let mut start = mapping::active_turn_start(&turn);
+            let entries = by_turn.remove(turn_id).unwrap_or_default();
+            if entries.is_empty() && turn["status"] == "interrupted" {
+                continue;
+            }
             for entry in entries {
                 if let Some(mut item) = mapping::item(&entry["item"], Some(turn_id), false) {
                     item.ts = entry["startedAtMs"]
@@ -1010,6 +1046,9 @@ impl App {
             if let Some(end) = mapping::turn_end(&turn, None) {
                 transcript.items.push(end);
             }
+        }
+        if !by_turn.is_empty() {
+            return Err(unavailable("Codex history changed while reading"));
         }
         Ok(transcript)
     }

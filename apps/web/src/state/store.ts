@@ -430,7 +430,9 @@ function sortItems(items: Item[]) {
 }
 
 function upsertItem(items: Item[], item: Item) {
-  const index = items.findIndex((existing) => existing.id === item.id);
+  // 新条目按 ordinal 追加，只有补发旧条目才需要重排长会话。
+  if (!items.length || items[items.length - 1]!.ordinal < item.ordinal) return [...items, item];
+  const index = items.findLastIndex((existing) => existing.id === item.id);
   if (index < 0) return sortItems([...items, item]);
   const next = items.slice();
   next[index] = item;
@@ -451,9 +453,14 @@ export function canAskSide(state: Pick<State, "threads" | "open" | "agents">, th
   return !!summary?.resumable && !!state.agents.find((agent) => agent.id === summary.agentId)?.capabilities.sideQuestion;
 }
 
+function isReadingWindow() {
+  // WebView2 在切到其他程序或隐藏到托盘时，document.hidden 仍可能为 false。
+  return !document.hidden && !getDesktopChrome().hidden && document.hasFocus();
+}
+
 function isThreadVisible(threadId: string) {
   const route = get().route;
-  return route.view === "thread" && route.threadId === threadId && !document.hidden;
+  return route.view === "thread" && route.threadId === threadId && isReadingWindow();
 }
 
 function alertThread(thread: ThreadSummary, kind: NotificationKind, key: "notify.finished" | "notify.needsInput" | "notify.failed") {
@@ -544,15 +551,17 @@ function applyThreadEvent(threadId: string, event: ThreadEvent) {
         syncMissingChildren(threadId, [event.item]);
       }
       break;
-    case "text_delta":
-      patchOpen(threadId, (thread) => ({
-        items: thread.items.map((item) =>
-          item.id === event.itemId && (item.type === "agent_message" || item.type === "reasoning")
-            ? { ...item, text: item.text + event.delta }
-            : item,
-        ),
-      }));
+    case "text_delta": {
+      const items = get().open[threadId]?.items;
+      if (!items) break;
+      const index = items.findLastIndex((item) => item.id === event.itemId);
+      const item = items[index];
+      if (item?.type !== "agent_message" && item?.type !== "reasoning") break;
+      const next = items.slice();
+      next[index] = { ...item, text: item.text + event.delta };
+      patchOpen(threadId, () => ({ items: next }));
       break;
+    }
     case "summary": {
       const previousChildCount = get().open[threadId]?.summary.childCount ?? get().threads[threadId]?.childCount ?? 0;
       mergeSummaries([event.thread]);
@@ -1090,7 +1099,7 @@ export function startSync() {
     if (route.view === "thread") clearUnread(route.threadId);
   });
   const seen = () => {
-    if (document.hidden) return;
+    if (!isReadingWindow()) return;
     const notif = resolvedNotificationSettings(get().settings);
     if (notif.badgeClear === "on_window_focus") {
       if (!badgeClearedOnFocus) {
