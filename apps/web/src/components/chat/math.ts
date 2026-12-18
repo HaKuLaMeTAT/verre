@@ -337,7 +337,7 @@ function parseVisualization(src: string): VisualizationToken | undefined {
   if (!match) return undefined;
   try {
     const data = JSON.parse(match[1]!);
-    if (typeof data?.path !== "string" || /[\0-\x1f]/.test(data.path) || !/\.html?$/i.test(data.path)) return undefined;
+    if (typeof data?.path !== "string" || /[\0-\x1f]/.test(data.path) || !/\.(?:html?|png|jpe?g|gif|webp|svg)$/i.test(data.path)) return undefined;
     return {
       type: "visualization", raw: match[0], path: data.path,
       title: typeof data.title === "string" ? data.title.trim().slice(0, 200) : undefined,

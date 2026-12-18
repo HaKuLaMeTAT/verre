@@ -24,6 +24,10 @@ use open::that_detached as open_in_system;
 #[cfg(target_os = "linux")]
 use system_open::open_in_system;
 
+mod visualization;
+
+pub(crate) use visualization::read_visualization;
+
 const TEXT_LIMIT: usize = 256 * 1024;
 const IMAGE_LIMIT: usize = 4 * 1024 * 1024;
 pub(crate) const PDF_LIMIT: usize = 16 * 1024 * 1024;
@@ -361,6 +365,15 @@ pub(crate) fn read_file(
     raw: &str,
     workspace_only: bool,
 ) -> Result<WorkspaceFileResult> {
+    read_preview(cwd, raw, workspace_only, TEXT_LIMIT)
+}
+
+fn read_preview(
+    cwd: Option<&Path>,
+    raw: &str,
+    workspace_only: bool,
+    text_limit: usize,
+) -> Result<WorkspaceFileResult> {
     let relative = if workspace_only {
         Some(relative_path(raw)?)
     } else {
@@ -441,7 +454,7 @@ pub(crate) fn read_file(
     } else if image.is_some() {
         IMAGE_LIMIT
     } else {
-        TEXT_LIMIT
+        text_limit
     };
     let mut data = Vec::new();
     file.take(limit as u64 + 1)
@@ -474,7 +487,7 @@ pub(crate) fn read_file(
             unsupported("Binary file cannot be previewed")
         }
     } else {
-        text_preview(&data, &extension)
+        text_preview(&data, &extension, text_limit)
     };
     let (path, resolved_path) = match (cwd, relative) {
         (Some(cwd), Some(relative)) => (
@@ -697,9 +710,9 @@ fn opened_file_path(_file: &fs::File) -> io::Result<PathBuf> {
     ))
 }
 
-fn text_preview(data: &[u8], extension: &str) -> FilePreviewContent {
+fn text_preview(data: &[u8], extension: &str, limit: usize) -> FilePreviewContent {
     let binary = || unsupported("Binary file cannot be previewed");
-    let truncated = data.len() > TEXT_LIMIT;
+    let truncated = data.len() > limit;
     if data
         .iter()
         .any(|byte| *byte < b' ' && !matches!(byte, b'\n' | b'\r' | b'\t' | 0x0c))
@@ -713,7 +726,7 @@ fn text_preview(data: &[u8], extension: &str) -> FilePreviewContent {
         }
         Err(_) => return binary(),
     };
-    let mut end = text.len().min(TEXT_LIMIT);
+    let mut end = text.len().min(limit);
     while !text.is_char_boundary(end) {
         end -= 1;
     }

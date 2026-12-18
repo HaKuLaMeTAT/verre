@@ -11,7 +11,7 @@ import { useNow } from "../hooks";
 import { Button } from "../ui/button";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
-import { ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
+import { AnswerContext, ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
 import { AnswerFooter, AgentMessage, NoticeRow, PlanCard, Reasoning, RequestItem, ToolCallRow, TurnEnd, UserMessage } from "./Items";
 import { SelectionActions } from "./SelectionActions";
 import { answerMarkdown } from "./math";
@@ -332,7 +332,11 @@ function ItemView({
     case "user_message":
       return <UserMessage item={item} onEdit={onEdit} onRewindFiles={onRewindFiles} />;
     case "agent_message":
-      return <AgentMessage item={item} />;
+      return (
+        <AnswerContext value={item.streaming ? null : { threadId, itemId: item.id }}>
+          <AgentMessage item={item} />
+        </AnswerContext>
+      );
     case "reasoning":
       return <Reasoning item={item} />;
     case "tool_call":

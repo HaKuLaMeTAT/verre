@@ -923,6 +923,11 @@ export class MockTransport implements Transport {
       if (file.status === "untracked") return { path: file.path, oldText: null, newText: MOCK_NEW_FILE, diff: null, binary: false, truncated: false };
       return { path: file.path, oldText: null, newText: null, diff: MOCK_DIFF, binary: false, truncated: false };
     },
+    "workspace.readVisualization": () => ({
+      content: { kind: "text", text: "<strong>Verre</strong>", language: "xml", truncated: false },
+      stylesheet: null,
+      runtime: null,
+    }),
     "workspace.readFile": (params) => {
       const path = params.path.replace(/\\/g, "/");
       const resolvedPath = /^(?:[a-z]:|\/)/i.test(path) || !params.cwd ? path : `${params.cwd}\\${path.replace(/\//g, "\\")}`;

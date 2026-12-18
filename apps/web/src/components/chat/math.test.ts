@@ -84,3 +84,16 @@ describe("bare URL autolinking", () => {
     expect(trimAutolinkUrl("https://example.com/a_(b)).")).toBe("https://example.com/a_(b)");
   });
 });
+
+describe("assistant visualizations", () => {
+  const token = (path: string) => "\uE200visualize\uE202" + JSON.stringify({ path, mode: "wide", title: "Example" }) + "\uE201";
+  it("recognises HTML and image references only in assistant prose", () => {
+    for (const path of ["C:\\work\\gallery.html", "plot.svg", "demo.png"]) {
+      expect(lexMarkdown(token(path), true)[0]).toMatchObject({ type: "visualization", path, wide: true, title: "Example" });
+      expect(lexMarkdown(token(path), false)[0]?.type).not.toBe("visualization");
+    }
+    expect(lexMarkdown("```text\n" + token("sample.html") + "\n```", true)[0]?.type).toBe("code");
+    expect(lexMarkdown(token("file.exe"), true)[0]?.type).not.toBe("visualization");
+    expect(lexMarkdown(token("unclosed.html").slice(0, -1), true)[0]?.type).not.toBe("visualization");
+  });
+});

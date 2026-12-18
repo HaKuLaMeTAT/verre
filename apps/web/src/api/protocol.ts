@@ -74,6 +74,8 @@ import type { UpdateCheckResult } from "./bindings/UpdateCheckResult";
 import type { UpdateInstallParams } from "./bindings/UpdateInstallParams";
 import type { UpdateInstallResult } from "./bindings/UpdateInstallResult";
 import type { VoiceModelParams } from "./bindings/VoiceModelParams";
+import type { VisualizationParams } from "./bindings/VisualizationParams";
+import type { VisualizationResult } from "./bindings/VisualizationResult";
 import type { VoiceCleanupParams } from "./bindings/VoiceCleanupParams";
 import type { VoiceCleanupResult } from "./bindings/VoiceCleanupResult";
 import type { VoiceStatus } from "./bindings/VoiceStatus";
@@ -127,6 +129,7 @@ export interface Methods {
   "fs.find": [FsFindParams, FsFindResult];
   "workspace.gitStatus": [WorkspacePathParams, GitStatusResult];
   "workspace.gitDiff": [GitDiffParams, GitDiffResult];
+  "workspace.readVisualization": [VisualizationParams, VisualizationResult];
   "workspace.readFile": [WorkspaceFileParams, WorkspaceFileResult];
   "workspace.worktrees": [WorkspacePathParams, WorktreesResult];
   "workspace.openExternal": [OpenExternalParams, Empty];

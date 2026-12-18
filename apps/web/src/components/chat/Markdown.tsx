@@ -12,7 +12,7 @@ import { useHighlighter } from "./highlight";
 import { type CitationToken, type FileRefToken, isClosedFence, isMathCodeLang, lexMarkdown, type MathRenderFn, type MathToken, tokensContainMath, useMathRenderer, type VisualizationToken } from "./math";
 import { MermaidBlock } from "./MermaidBlock";
 import { useThreadCwd } from "./threadContext";
-import { Visualization } from "./Visualization";
+import { AnswerImage, Visualization } from "./Visualization";
 
 function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   const t = useT();
@@ -481,7 +481,13 @@ function inline(tokens: Token[] | undefined, renderMath: MathRenderFn | null, ke
       }
       case "image": {
         const image = token as Tokens.Image;
-        return <span key={key} className="text-muted-foreground">[{image.text || image.href}]</span>;
+        const href = decode(image.href);
+        const path = /^data:image\//i.test(href) ? href : linkPath(href, true)?.path;
+        const alt = image.text || (href.startsWith("data:") ? "" : href);
+        if (!plain && path && (/^data:image\//i.test(path) || /\.(?:png|jpe?g|webp|gif|svg)$/i.test(path))) {
+          return <AnswerImage key={key} path={path} alt={alt} />;
+        }
+        return <span key={key} className="text-muted-foreground">[{alt}]</span>;
       }
       case "html":
         return <Fragment key={key}>{token.raw}</Fragment>;

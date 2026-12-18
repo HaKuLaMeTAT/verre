@@ -1,5 +1,7 @@
 import { createContext, useContext } from "react";
 
+export const AnswerContext = createContext<{ threadId: string; itemId: string } | null>(null);
+
 /** The working directory of the thread being rendered, for showing paths relative to it. */
 export const ThreadCwdContext = createContext<string | null>(null);
 

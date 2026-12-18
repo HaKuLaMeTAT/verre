@@ -236,6 +236,40 @@ impl Core {
         repo.worktrees().await
     }
 
+    pub(crate) async fn read_visualization(
+        &self,
+        params: VisualizationParams,
+        remote: bool,
+    ) -> Result<VisualizationResult> {
+        let thread = match self.sessions.get(&params.thread_id) {
+            Some(thread) => thread.summary(),
+            None => self
+                .indexed_thread(&params.thread_id)?
+                .ok_or_else(|| not_found("Unknown thread"))?,
+        };
+        let projects = remote.then(|| self.projects()).transpose()?;
+        let registry = self.registry();
+        tokio::task::spawn_blocking(move || {
+            let home = registry.history_paths.get("codex").and_then(|paths| paths.first());
+            let cwd = thread.cwd.as_deref().map(Path::new);
+            let project;
+            let (cwd, native_id) = if let Some(projects) = projects {
+                project = project_directory(cwd.ok_or_else(outside_projects)?, &projects)?;
+                (Some(project.as_path()), None)
+            } else {
+                (cwd, (thread.agent_id == "codex").then_some(thread.native_id.as_str()))
+            };
+            workspace::read_visualization(
+                cwd,
+                home.map(|path| path.as_path()),
+                native_id,
+                &params.path,
+            )
+        })
+        .await
+        .map_err(internal)?
+    }
+
     pub(crate) async fn read_workspace_file(
         &self,
         params: WorkspaceFileParams,

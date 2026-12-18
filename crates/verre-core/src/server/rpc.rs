@@ -487,6 +487,9 @@ async fn call(
             let cwd = workspace_cwd(state, client, &params.cwd)?;
             output(core.git_diff(&cwd, &params.path, client.remote()).await?)
         }
+        "workspace.readVisualization" => output(
+            core.read_visualization(parse(params)?, client.remote()).await?,
+        ),
         "workspace.readFile" => output(
             core.read_workspace_file(parse(params)?, client.remote())
                 .await?,

@@ -777,6 +777,23 @@ pub struct WorkspacePathParams {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
+pub struct VisualizationParams {
+    pub thread_id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct VisualizationResult {
+    pub content: FilePreviewContent,
+    pub stylesheet: Option<String>,
+    pub runtime: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
 pub struct WorkspaceFileParams {
     pub cwd: String,
     pub path: String,
