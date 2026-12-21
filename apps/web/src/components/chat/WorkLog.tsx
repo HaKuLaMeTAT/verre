@@ -5,6 +5,7 @@ import { cn } from "~/lib/utils";
 
 export function WorkLogRow({
   icon,
+  compact,
   label,
   trailing,
   expanded,
@@ -13,6 +14,7 @@ export function WorkLogRow({
   className,
 }: {
   icon?: ReactNode;
+  compact?: boolean;
   label: ReactNode;
   trailing?: ReactNode;
   expanded?: boolean;
@@ -38,6 +40,7 @@ export function WorkLogRow({
         }}
         className={cn(
           "flex min-h-6 min-w-0 select-none items-center gap-1.5 text-sm leading-relaxed",
+          compact && "w-fit max-w-full",
           interactive && "cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
         )}
       >

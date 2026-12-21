@@ -1,4 +1,4 @@
-# Verre for Windows · R20
+# Verre for Windows · R21
 
 [简体中文](docs/readme/README.zh-CN.md) · [Build the single-file EXE](docs/windows-r3.md) · [Upstream Verre v0.7.10](https://github.com/EveningStudy/verre/tree/8ba145ceded18ff0203c31eaa35f4496a03d6038)
 
@@ -10,6 +10,8 @@ This fork changes how you organize projects, edit interrupted prompts and manage
 - Preview interactive HTML and images, receive notifications in portable builds and keep loaded content visible while reconnecting.
 - Enable Browser, Chrome or Computer Use in the Codex extra arguments when needed. Keep `browser-host` and `computer-host` beside the executable. Refresh absolute paths after moving the folder. The capture adapter supports Windows 10 1909.
 - The usage panel shows the available DSH balance alongside Codex limits.
+- With the standard DSH ACP profile, choose the DeepSeek API model and reasoning effort before the first message. Verre reads the installed provider’s catalog without creating a throwaway conversation.
+- Collapsed activity shows a short summary of commands, files, searches and tool calls. Expand the row to inspect failed attempts, exit codes and output. Interruptions and configuration errors remain visible.
 - This build keeps the existing built-in agent list and supports custom ACP configuration.
 
 ## Conversations

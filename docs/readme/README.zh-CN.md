@@ -1,4 +1,4 @@
-# Verre Windows 个人版 · R20
+# Verre Windows 个人版 · R21
 
 [English](../../README.md) · [单文件 EXE 构建说明](../windows-r3.md) · [上游 Verre v0.7.10](https://github.com/EveningStudy/verre/tree/8ba145ceded18ff0203c31eaa35f4496a03d6038)
 
@@ -10,6 +10,8 @@
 - **桌面与预览**。支持交互式 HTML 和图片预览、免安装版通知、重连保留已加载内容和 Windows 10 1909 的截图兼容处理。
 - **可选宿主**。浏览器、Chrome 和 Computer Use 由用户在 Codex 额外参数中启用。完整包保留同级的 `browser-host` 和 `computer-host`，已保存的绝对路径随目录变化需要重新设置。
 - **用量**。用量面板同时列出 Codex 限额与可读取的 DSH 余额。
+- 使用 DSH 默认 ACP 配置时，发送首条消息前就能选择 DeepSeek API 模型和推理等级。选项来自本机 DSH 的模型列表，读取时不会创建空会话。
+- 折叠的活动摘要按操作类型显示数量。展开可查看失败记录、退出码和输出。导致任务中断的错误及配置告警仍单独显示。
 - **内置预设**。保留个人版原有智能体列表，仍可手动配置自定义 ACP。
 
 ## 对话与输入

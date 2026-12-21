@@ -1107,9 +1107,15 @@ impl Core {
             None => Some(self.home.scratch_root()?),
         };
         let cache_cwd = self.option_cache_cwd(cwd.as_deref());
-        let info = self.agent_info(agent.id()).await?;
+        // DSH can enumerate models independently. Its full ACP probe can take
+        // several seconds, and the composer reloads when the version arrives.
+        let agent_version = if agent.id() == "deepseek" && params.prepare != Some(true) {
+            agent.snapshot().and_then(|info| info.version)
+        } else {
+            self.agent_info(agent.id()).await?.version
+        };
         let selected = params.selected.unwrap_or_default();
-        let version = options_version(info.version.as_deref());
+        let version = options_version(agent_version.as_deref());
         let key = option_key(
             agent.id(),
             version.as_deref(),
@@ -1169,6 +1175,15 @@ impl Core {
             }
         }
         if agent.options_need_session() && params.prepare != Some(true) {
+            #[cfg(feature = "acp")]
+            if agent.id() == "deepseek" {
+                if let Some(options) = registry
+                    .dsh_options(&self.home, selected.get("model").map(String::as_str))
+                    .await
+                {
+                    return Ok(options);
+                }
+            }
             return Ok(AgentOptionsResult {
                 options: independent.options,
                 commands: independent.commands,

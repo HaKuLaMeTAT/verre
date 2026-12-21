@@ -1,10 +1,9 @@
-import { ArrowDownIcon, LayersIcon } from "lucide-react";
-import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowDownIcon } from "lucide-react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ThreadTurn } from "~/api/bindings/ThreadTurn";
 import type { ContentBlock, Item, ItemOf, RewindFilesResult } from "~/api/types";
 import { type MessageKey, type Translate, useT } from "~/i18n";
 import { formatDuration, samePath } from "~/lib/format";
-import { cn } from "~/lib/utils";
 import { actions, isCatalogStub, newDraftKey, timelineThread, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { useNow } from "../hooks";
@@ -18,7 +17,6 @@ import { AnswerContext, ThreadCwdContext, UnobservedCallsContext } from "./threa
 import { AnswerFooter, AgentMessage, NoticeRow, PlanCard, Reasoning, RequestItem, ToolCallRow, TurnEnd, UserMessage } from "./Items";
 import { SelectionActions } from "./SelectionActions";
 import { answerMarkdown } from "./math";
-import { diffStats } from "./ToolDetails";
 import {
   type FollowMode,
   type VisibleAnchor,
@@ -362,68 +360,41 @@ function plural(t: Translate, n: number, one: MessageKey, many: MessageKey) {
   return n === 1 ? t(one) : t(many, { n });
 }
 
-// 只把实际工具调用计为执行步骤。思考片段、进度文字和审批在展开后仍可查看。
-function workTools(items: Item[]) {
-  return items.filter((item): item is ItemOf<"tool_call"> => item.type === "tool_call" && item.kind !== "think");
-}
-
-function workLabel(items: Item[], count: number, t: Translate, live: boolean) {
-  if (count) return live ? plural(t, count, "group.completedOne", "group.completed") : plural(t, count, "group.workedOne", "group.worked");
-  return items.every(isApprovedReview) ? t("group.approved", { n: items.length }) : t("group.details");
-}
-
-function workSummary(items: Item[], t: Translate): ReactNode[] {
-  const tools = workTools(items);
-  const count = (kinds: string[]) => tools.filter((tool) => kinds.includes(tool.kind)).length;
-  const read = count(["read", "search"]);
-  const edits = tools.filter((tool) => ["edit", "delete", "move"].includes(tool.kind));
-  const commands = count(["execute"]);
-  const web = count(["fetch", "mcp"]);
-  let additions = 0;
-  let deletions = 0;
-  for (const tool of edits) {
-    const stats = diffStats(tool.content);
-    additions += stats.additions;
-    deletions += stats.deletions;
+function workSummary(items: Item[], t: Translate) {
+  let reads = 0;
+  let searches = 0;
+  let edits = 0;
+  let commands = 0;
+  let tools = 0;
+  for (const item of items) {
+    if (item.type !== "tool_call" || item.kind === "think") continue;
+    switch (item.kind) {
+      case "read":
+        reads++;
+        break;
+      case "search":
+        searches++;
+        break;
+      case "edit":
+      case "delete":
+      case "move":
+        edits++;
+        break;
+      case "execute":
+        commands++;
+        break;
+      default:
+        tools++;
+    }
   }
-  const parts: ReactNode[] = [workLabel(items, tools.length, t, false)];
-  const failure = failureSummary(items, t);
-  if (failure) parts.push(failure);
-  if (read) parts.push(plural(t, read, "group.readOne", "group.read"));
-  if (edits.length)
-    parts.push(
-      <span key="edits">
-        {plural(t, edits.length, "group.editedOne", "group.edited")}
-        {additions + deletions > 0 ? (
-          <span className="ms-1 font-mono text-xs tabular-nums">
-            (<span className="text-diff-addition-foreground">+{additions}</span>{" "}
-            <span className="text-diff-deletion-foreground">−{deletions}</span>)
-          </span>
-        ) : null}
-      </span>,
-    );
+  const parts = [];
+  if (reads) parts.push(plural(t, reads, "group.readOne", "group.read"));
+  if (searches) parts.push(plural(t, searches, "group.searchOne", "group.search"));
+  if (edits) parts.push(plural(t, edits, "group.editedOne", "group.edited"));
   if (commands) parts.push(plural(t, commands, "group.ranOne", "group.ran"));
-  if (web) parts.push(plural(t, web, "group.webOne", "group.web"));
-  return parts;
-}
-
-function failedCount(items: Item[]) {
-  return items.filter((item) => item.type === "tool_call" && item.status === "failed").length;
-}
-
-/** The icon keeps a failure visible even where a narrow row truncates the count. */
-function groupIcon(failed: number) {
-  return <LayersIcon className={cn("size-4", failed > 0 && "text-error")} />;
-}
-
-function failureSummary(items: Item[], t: Translate): ReactNode {
-  const failed = failedCount(items);
-  if (!failed) return null;
-  return (
-    <span key="failed" className="text-destructive-foreground">
-      {plural(t, failed, "group.failedOne", "group.failed")}
-    </span>
-  );
+  if (tools) parts.push(plural(t, tools, "group.toolsOne", "group.tools"));
+  if (parts.length) return parts.join(" · ");
+  return items.every(isApprovedReview) ? t("group.approved", { n: items.length }) : t("group.details");
 }
 
 function GroupItems({ items, threadId }: { items: Item[]; threadId: string }) {
@@ -445,72 +416,40 @@ function GroupItems({ items, threadId }: { items: Item[]; threadId: string }) {
 function WorkGroup({ items, live, threadId }: { items: Item[]; live: boolean; threadId: string }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const approvalLast = isApprovedReview(items.at(-1)!);
-  const showCurrent = live && !approvalLast;
+  const lastItem = items.at(-1)!;
+  // Keep failed attempts in the expandable details even if there is only one.
+  const foldLast = isApprovedReview(lastItem) || (lastItem.type === "tool_call" && lastItem.status === "failed");
+  const single = items.length === 1 && !foldLast && lastItem.type !== "agent_message";
+  const current = live && !foldLast && items.length > 1 ? lastItem : null;
+  const grouped = current ? items.slice(0, -1) : items;
   useFindReveal(
-    (itemId) => items.some((item, index) => item.id === itemId && (!showCurrent || index < items.length - 1)),
+    (itemId) => !single && grouped.some((item) => item.id === itemId),
     () => setOpen(true),
   );
-  if (items.length === 1 && !approvalLast && items[0]!.type !== "agent_message") {
+  if (single) {
     return (
-      <div data-item-id={items[0]!.id}>
-        <ItemView item={items[0]!} threadId={threadId} />
+      <div data-item-id={lastItem.id}>
+        <ItemView item={lastItem} threadId={threadId} />
       </div>
     );
   }
 
-  if (showCurrent) {
-    const done = items.slice(0, -1);
-    const current = items.at(-1)!;
-    const failure = failureSummary(done, t);
-    const steps = workTools(done).length;
-    return (
-      <div data-work-group="live">
-        <WorkLogRow
-          icon={groupIcon(failedCount(done))}
-          expanded={open}
-          onToggle={() => setOpen(!open)}
-          label={
-            <span className="text-secondary-label">
-              {workLabel(done, steps, t, true)}
-              {failure ? (
-                <>
-                  <span className="text-muted-foreground/60"> · </span>
-                  {failure}
-                </>
-              ) : null}
-            </span>
-          }
-        >
-          {open ? <GroupItems items={done} threadId={threadId} /> : null}
-        </WorkLogRow>
+  const summary = workSummary(grouped, t);
+  return (
+    <div data-work-group={live ? "live" : "done"}>
+      <WorkLogRow
+        compact
+        expanded={open}
+        onToggle={() => setOpen(!open)}
+        label={<span title={summary}>{summary}</span>}
+      >
+        {open ? <GroupItems items={grouped} threadId={threadId} /> : null}
+      </WorkLogRow>
+      {current ? (
         <div data-item-id={current.id}>
           <ItemView item={current} threadId={threadId} />
         </div>
-      </div>
-    );
-  }
-
-  const parts = workSummary(items, t);
-  return (
-    <div data-work-group="done">
-      <WorkLogRow
-        icon={groupIcon(failedCount(items))}
-        expanded={open}
-        onToggle={() => setOpen(!open)}
-        label={
-          <span className="text-secondary-label">
-            {parts.map((part, index) => (
-              <Fragment key={index}>
-                {index > 0 ? <span className="text-muted-foreground/60"> · </span> : null}
-                {part}
-              </Fragment>
-            ))}
-          </span>
-        }
-      >
-        {open ? <GroupItems items={items} threadId={threadId} /> : null}
-      </WorkLogRow>
+      ) : null}
     </div>
   );
 }

@@ -26,6 +26,8 @@ pub(crate) mod antigravity;
 mod detection;
 #[cfg(feature = "acp")]
 pub(crate) mod dsh_balance;
+#[cfg(feature = "acp")]
+mod dsh_options;
 
 /// Resolve the optional host on request. The UI displays the resulting arguments
 /// before the user saves them, just like other agent arguments.
@@ -48,6 +50,8 @@ pub(crate) fn browser_paths() -> Result<[PathBuf; 2]> {
 
 #[derive(Default)]
 pub struct Registry {
+    #[cfg(feature = "acp")]
+    dsh_catalog: tokio::sync::Mutex<Option<(Instant, dsh_options::Catalog)>>,
     agents: BTreeMap<String, Arc<Entry>>,
     pub(crate) history_paths: BTreeMap<String, Vec<PathBuf>>,
 }
