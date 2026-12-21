@@ -84,6 +84,7 @@ export function VoiceButton({
   const sessionRawRef = useRef("");
   const sessionSpanRef = useRef<TranscriptSpan | null>(null);
   const skipCleanupRef = useRef<(() => void) | null>(null);
+  const pressedAtRef = useRef(0);
   const holdRef = useRef<{ startedAt: number; pointerId: number | null; shortcut: string } | null>(null);
   const contextTermsRef = useRef(contextTerms);
   contextTermsRef.current = contextTerms;
@@ -233,6 +234,7 @@ export function VoiceButton({
     if (!active) return;
     const sessionId = sessionIdRef.current;
     recorderRef.current = null;
+    holdRef.current = null;
     stopTimer();
     setPhase("transcribing");
     setLevel(0);
@@ -311,7 +313,13 @@ export function VoiceButton({
       if (!request.signal.aborted && sessionIdRef.current === sessionId) {
         holdRef.current = null;
         setPhase("idle");
-        toast.error(error instanceof Error ? error.message : t("voice.micDenied"));
+        toast.error(
+          error instanceof DOMException && error.name === "TimeoutError"
+            ? t("voice.noAudio")
+            : error instanceof Error
+              ? error.message
+              : t("voice.micDenied"),
+        );
       }
     } finally {
       if (requestRef.current === request) requestRef.current = null;
@@ -334,13 +342,21 @@ export function VoiceButton({
 
   // Tap to start or stop; hold for at least HOLD_MS and release to transcribe.
   const press = (pointerId: number | null) => {
-    if (holdRef.current) return;
+    const hold = holdRef.current;
+    // A new primary pointer means the previous one ended, even if its release never arrived.
+    const held = hold !== null && (pointerId === null || hold.pointerId === null);
     if (phase === "recording") {
-      void stopAndTranscribe();
+      if (!held) void stopAndTranscribe();
       return;
     }
-    if (phase !== "idle" || disabled || !voice?.ready) return;
-    holdRef.current = { startedAt: performance.now(), pointerId, shortcut: binding("voiceHold") };
+    if (phase === "starting") {
+      // The second press of a double click must not undo the first.
+      if (!held && performance.now() - pressedAtRef.current >= HOLD_MS) cancel();
+      return;
+    }
+    if (phase !== "idle" || requestRef.current || disabled || !voice?.ready) return;
+    pressedAtRef.current = performance.now();
+    holdRef.current = { startedAt: pressedAtRef.current, pointerId, shortcut: binding("voiceHold") };
     void begin();
   };
   const release = (interrupted = false) => {
@@ -398,8 +414,8 @@ export function VoiceButton({
   const installable = localDesktop && voice?.supported !== false;
   if (phase === "idle" && !ready && !installing && !installable) return null;
 
-  if (phase === "recording") {
-    return (
+  const recording =
+    phase === "recording" ? (
       <div className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-destructive/35 bg-destructive/10 ps-2 pe-1 text-xs tabular-nums text-destructive-foreground">
         <span
           className="size-2 shrink-0 rounded-full bg-destructive transition-transform"
@@ -428,39 +444,43 @@ export function VoiceButton({
           </button>
         </Tip>
       </div>
-    );
-  }
-
-  if (phase === "transcribing") {
-    return (
+    ) : phase === "transcribing" ? (
       <span className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground">
         <Spinner className="size-3.5" />
         <span className="max-sm:hidden">{t(cleaning ? "voice.cleaning" : "voice.transcribing")}</span>
       </span>
-    );
-  }
+    ) : null;
 
-  if (ready || phase === "starting") {
+  if (ready || phase !== "idle") {
+    const label = t(phase === "starting" ? "common.cancel" : "voice.dictate");
+    // The button stays mounted while recording: iOS sends a touch's pointerup to the element it
+    // started on, so unmounting it under the finger would lose the release.
     return (
-      <Tip label={shortcutLabel ? `${t("voice.dictate")} · ${shortcutLabel}` : t("voice.dictate")}>
-        <button
-          type="button"
-          disabled={disabled || phase === "starting"}
-          aria-label={t("voice.dictate")}
-          onPointerDown={(event) => {
-            if (event.button !== 0 || !event.isPrimary) return;
-            event.preventDefault();
-            pressRef.current(event.pointerId);
-          }}
-          onClick={(event) => {
-            if (event.detail === 0) void begin();
-          }}
-          onContextMenu={(event) => event.preventDefault()}
-          className={cn(composerControlClass, "touch-none px-1.5 select-none")}
-        >
-          {phase === "starting" ? <Spinner className="size-3.5" /> : <MicIcon />}
-        </button>
-      </Tip>
+      <>
+        {recording}
+        <Tip label={shortcutLabel && phase !== "starting" ? `${label} · ${shortcutLabel}` : label}>
+          <button
+            type="button"
+            hidden={recording !== null}
+            disabled={disabled && phase === "idle"}
+            aria-label={label}
+            onPointerDown={(event) => {
+              if (event.button !== 0 || !event.isPrimary) return;
+              event.preventDefault();
+              pressRef.current(event.pointerId);
+            }}
+            onClick={(event) => {
+              if (event.detail !== 0) return;
+              if (phase === "starting") cancel();
+              else void begin();
+            }}
+            onContextMenu={(event) => event.preventDefault()}
+            className={cn(composerControlClass, "touch-none px-1.5 select-none")}
+          >
+            {phase === "starting" ? <Spinner className="size-3.5" /> : <MicIcon />}
+          </button>
+        </Tip>
+      </>
     );
   }
 

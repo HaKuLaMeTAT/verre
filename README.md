@@ -1,12 +1,20 @@
-# Verre for Windows · R12
+# Verre for Windows · R20
 
-[简体中文](docs/readme/README.zh-CN.md) · [Build the single-file EXE](docs/windows-r3.md) · [Upstream Verre v0.7.4](https://github.com/EveningStudy/verre/tree/9b284cacd294883bf4adae0e001d236278016fd1)
+[简体中文](docs/readme/README.zh-CN.md) · [Build the single-file EXE](docs/windows-r3.md) · [Upstream Verre v0.7.10](https://github.com/EveningStudy/verre/tree/8ba145ceded18ff0203c31eaa35f4496a03d6038)
 
-This fork changes how you organize projects, edit interrupted prompts and manage Codex and DeepSeek Harness (DSH) conversations. The changes below are relative to **Verre v0.7.4**. Upstream downloads do not include them. The Windows x64 build bundles the WebView2 loader and still requires the WebView2 runtime.
+This fork changes how you organize projects, edit interrupted prompts and manage Codex and DeepSeek Harness (DSH) conversations. The changes below are relative to **Verre v0.7.10**. Upstream downloads do not include them. The Windows x64 build bundles the WebView2 loader and still requires the WebView2 runtime.
+
+## Windows fork features
+
+- Rename and archive update the view immediately. Failed saves restore the previous state. Edits queue per conversation, and long histories reuse unchanged search entries.
+- Preview interactive HTML and images, receive notifications in portable builds and keep loaded content visible while reconnecting.
+- Enable Browser, Chrome or Computer Use in the Codex extra arguments when needed. Keep `browser-host` and `computer-host` beside the executable. Refresh absolute paths after moving the folder. The capture adapter supports Windows 10 1909.
+- The usage panel shows the available DSH balance alongside Codex limits.
+- This build keeps the existing built-in agent list and supports custom ACP configuration.
 
 ## Conversations
 
-- **Edit an interrupted prompt.** Stop the turn, then choose **Edit from here** on the latest prompt. If the composer is empty and the prompt can be restored in full, it returns directly to the composer. Earlier messages, completed turns and existing drafts still require confirmation. Editing removes the selected turn and later turns from history. It leaves file changes on disk.
+- **Edit an interrupted prompt.** Stop the turn, then choose **Edit from here** on the latest prompt. If the composer is empty and the prompt can be restored in full, it returns directly to the composer. Earlier messages, completed turns and existing drafts still require confirmation. Rolling back removes the selected turn and later turns from history. It leaves file changes on disk.
 - **Keep Codex connected.** Editing a live thread checks that thread’s background terminals and keeps the shared server attached. Verre asks before proceeding if it finds a terminal or cannot verify the result.
 - **Answer questions in a dialog.** Verre enables structured questions in default mode for the Codex server it starts. Press **Esc** to keep your answers and reopen the dialog above the composer. Ordinary chat text never opens it.
 - **Insert a line break** with **Alt+Enter**. **Shift+Enter** no longer inserts one.

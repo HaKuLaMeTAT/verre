@@ -26,22 +26,24 @@ import {
   WrenchIcon,
   XIcon,
 } from "lucide-react";
-import { memo, useDeferredValue, useLayoutEffect, useRef, useState } from "react";
-import type { ItemOf, Question, ToolKind } from "~/api/types";
+import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Item, ItemOf, ToolKind } from "~/api/types";
 import { htmlLangTag, type Translate, useLang, useT } from "~/i18n";
 import { clockTime, formatDuration, formatTokens } from "~/lib/format";
 import { cn, copyText } from "~/lib/utils";
 import { actions, useStore } from "~/state/store";
 import { AgentIcon } from "../AgentIcon";
 import { Button } from "../ui/button";
-import { Dialog, DialogPopup, DialogTitle, Tip } from "../ui/overlay";
+import { Tip } from "../ui/overlay";
 import { Kbd, Spinner } from "../ui/primitives";
 import { ChildOutcome, exitCodeOf } from "./ChildOutcome";
 import { Markdown } from "./Markdown";
+import { QuestionCard } from "./QuestionCard";
 import { useUnobservedBefore } from "./threadContext";
 import { useFindReveal } from "./threadFind";
 import { DiffBlock, JsonBlock, TerminalBlock, TextBlock, diffStats } from "./ToolDetails";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
+import { subagentActivity, subagentItems } from "./subagent";
 
 const toolIcons: Record<ToolKind, typeof WrenchIcon> = {
   read: FileTextIcon,
@@ -117,14 +119,17 @@ function CollapsibleUserText({ itemId, text }: { itemId: string; text: string })
 export const UserMessage = memo(function UserMessage({
   item,
   onEdit,
+  editLabel,
   onRewindFiles,
 }: {
   item: ItemOf<"user_message">;
   onEdit?: () => void;
+  editLabel?: string;
   onRewindFiles?: () => void;
 }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
+  const editText = editLabel ?? t("history.rollback");
   const text = item.content.map((block) => (block.type === "text" ? block.text : "")).join("\n");
   const images = item.content.filter((block) => block.type === "image");
   const files = item.content.filter((block) => block.type === "file");
@@ -192,8 +197,8 @@ export const UserMessage = memo(function UserMessage({
           </Tip>
         ) : null}
         {onEdit ? (
-          <Tip label={t("history.rollback")}>
-            <Button size="icon-xs" variant="ghost-muted" className="size-5" aria-label={t("history.rollback")} onClick={onEdit}>
+          <Tip label={editText}>
+            <Button size="icon-xs" variant="ghost-muted" className="size-5" aria-label={editText} onClick={onEdit}>
               <PencilIcon className="size-3" />
             </Button>
           </Tip>
@@ -327,6 +332,8 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
   const running = item.status === "in_progress" && item.ordinal > unobservedBefore;
   const failed = item.status === "failed";
   const exitCode = failed ? exitCodeOf(item) : null;
+  const steps = useMemo(() => subagentItems(item), [item]);
+  const activity = steps && !open && running ? subagentActivity(steps) : "";
   const expandable = item.content.length > 0 || item.input !== null || item.output !== null;
   return (
     <div>
@@ -336,7 +343,9 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
         onToggle={expandable ? () => setOpen(!open) : undefined}
         label={
           <span title={item.title} className={cn(failed ? "text-destructive-foreground" : "text-secondary-label", running && "live-tool-shine")}>
+            {steps ? <span className="me-1.5 font-medium text-foreground/80">{t("item.subagent")}</span> : null}
             {toolTitle(item)}
+            {activity ? <span className="ms-1.5 text-muted-foreground">{activity}</span> : null}
           </span>
         }
         trailing={
@@ -352,7 +361,8 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
       >
         {open ? (
           <WorkLogDetails>
-            {item.content.map((block, index) => {
+            {steps?.length ? <SubagentSteps steps={steps} /> : null}
+            {(steps?.length && !failed ? [] : item.content).map((block, index) => {
               switch (block.type) {
                 case "terminal":
                   return <TerminalBlock key={index} command={block.command && unwrapShell(block.command)} output={block.output} exitCode={block.exitCode} running={running} />;
@@ -397,6 +407,44 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
     </div>
   );
 });
+
+function SubagentSteps({ steps: latest }: { steps: Item[] }) {
+  const steps = useDeferredValue(latest);
+  const ref = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  useLayoutEffect(() => {
+    if (following.current && ref.current) ref.current.scrollTop = ref.current.scrollHeight;
+  }, [steps]);
+  return (
+    <div
+      ref={ref}
+      onScroll={(event) => {
+        const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+        following.current = scrollHeight - scrollTop - clientHeight < 24;
+      }}
+      className="max-h-96 overflow-auto border-s ps-2"
+    >
+      {steps.map((step) => {
+        switch (step.type) {
+          case "agent_message":
+            return (
+              <div key={step.id} className="px-0.5 py-1 text-sm">
+                <Markdown text={step.text} />
+              </div>
+            );
+          case "reasoning":
+            return <Reasoning key={step.id} item={step} />;
+          case "tool_call":
+            return <ToolCallRow key={step.id} item={step} />;
+          case "notice":
+            return <NoticeRow key={step.id} item={step} />;
+          default:
+            return null;
+        }
+      })}
+    </div>
+  );
+}
 
 function ChildSessionCapsule({ threadId, call, callRunning }: { threadId: string; call: ItemOf<"tool_call">; callRunning: boolean }) {
   const t = useT();
@@ -497,10 +545,10 @@ export const RequestItem = memo(function RequestItem({ item, threadId, popup }: 
     );
   }
   const body = item.body;
-  if (popup && body.type === "questions") {
-    return <QuestionsForm item={item} questions={body.questions} threadId={threadId} popup />;
+  if (body.type === "questions") {
+    return <QuestionCard item={item} questions={body.questions} threadId={threadId} popup={popup} />;
   }
-  const primary = body.type === "permission" ? body.options.findIndex((option) => option.kind === "allow_once") : -1;
+  const primary = body.options.findIndex((option) => option.kind === "allow_once");
   const select = (optionId: string) => void actions.respond(threadId, item.requestId, { type: "selected", optionId });
   return (
     <div className="overflow-hidden rounded-xl border border-warning/40 bg-warning-surface/60 shadow-composer">
@@ -516,165 +564,36 @@ export const RequestItem = memo(function RequestItem({ item, threadId, popup }: 
           ) : null}
         </div>
       </div>
-      {body.type === "permission" ? (
-        <div
-          className="group/options flex flex-wrap gap-2 px-3.5 pt-3 pb-3 ps-10"
-          onKeyDown={(event) => {
-            if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing || event.keyCode === 229) return;
-            if (event.metaKey || event.ctrlKey || event.altKey || !/^[1-9]$/.test(event.key)) return;
-            const option = body.options[Number(event.key) - 1];
-            if (!option) return;
-            event.preventDefault();
-            event.stopPropagation();
-            select(option.id);
-          }}
-        >
-          {body.options.map((option, index) => (
-            <Button
-              key={option.id}
-              size="sm"
-              variant={index === primary ? "default" : "outline"}
-              aria-keyshortcuts={index < 9 ? String(index + 1) : undefined}
-              onClick={() => select(option.id)}
-            >
-              {permissionLabel(option, t)}
-              {index < 9 ? (
-                <Kbd className="-me-1 hidden h-4 min-w-4 bg-current/12 px-1 text-[10px] text-current group-focus-within/options:sm:inline-flex">{index + 1}</Kbd>
-              ) : null}
-            </Button>
-          ))}
-        </div>
-      ) : (
-        <QuestionsForm item={item} questions={body.questions} threadId={threadId} />
-      )}
+      <div
+        className="group/options flex flex-wrap gap-2 px-3.5 pt-3 pb-3 ps-10"
+        onKeyDown={(event) => {
+          if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.metaKey || event.ctrlKey || event.altKey || !/^[1-9]$/.test(event.key)) return;
+          const option = body.options[Number(event.key) - 1];
+          if (!option) return;
+          event.preventDefault();
+          event.stopPropagation();
+          select(option.id);
+        }}
+      >
+        {body.options.map((option, index) => (
+          <Button
+            key={option.id}
+            size="sm"
+            variant={index === primary ? "default" : "outline"}
+            aria-keyshortcuts={index < 9 ? String(index + 1) : undefined}
+            onClick={() => select(option.id)}
+          >
+            {option.label}
+            {index < 9 ? (
+              <Kbd className="-me-1 hidden h-4 min-w-4 bg-current/12 px-1 text-[10px] text-current group-focus-within/options:sm:inline-flex">{index + 1}</Kbd>
+            ) : null}
+          </Button>
+        ))}
+      </div>
     </div>
   );
 });
-
-function QuestionsForm({ item, questions, threadId, popup = false }: {
-  item: ItemOf<"request">; questions: Question[]; threadId: string; popup?: boolean;
-}) {
-  const [open, setOpen] = useState(true);
-  const [sending, setSending] = useState(false);
-  const submitting = useRef(false);
-  const respond = async (resolution: Parameters<typeof actions.respond>[2]) => {
-    if (submitting.current) return;
-    submitting.current = true;
-    setSending(true);
-    if (popup) setOpen(false);
-    const accepted = await actions.respond(threadId, item.requestId, resolution);
-    // The resolved event unmounts this request. On error keep the same draft.
-    if (!accepted) {
-      submitting.current = false;
-      setSending(false);
-      if (popup) setOpen(true);
-    }
-  };
-  const t = useT();
-  const [answers, setAnswers] = useState<Record<string, string[]>>({});
-  const [free, setFree] = useState<Record<string, string>>({});
-  const complete = questions.every((q) => (answers[q.id]?.length ?? 0) > 0 || (free[q.id] ?? "").trim());
-  const toggle = (question: Question, label: string) => {
-    const current = answers[question.id] ?? [];
-    const next = question.multiSelect ? (current.includes(label) ? current.filter((l) => l !== label) : [...current, label]) : [label];
-    if (!question.multiSelect) setFree({ ...free, [question.id]: "" });
-    setAnswers({ ...answers, [question.id]: next });
-  };
-  const form = (
-    <form
-      className={cn("flex flex-col gap-4", !popup && "px-3.5 pt-3 pb-3 ps-10")}
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!complete || sending) return;
-        const result: Record<string, string[]> = {};
-        for (const question of questions) {
-          const text = (free[question.id] ?? "").trim();
-          result[question.id] = [...(answers[question.id] ?? []), ...(text ? [text] : [])];
-        }
-        void respond({ type: "answered", answers: result });
-      }}
-    >
-      {questions.map((question) => (
-        <fieldset key={question.id} disabled={sending} className="flex flex-col gap-1.5">
-          <legend className="mb-1.5 text-sm">
-            {question.header ? <span className="me-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">{question.header}</span> : null}
-            <span className="text-foreground">{question.text}</span>
-          </legend>
-          <div className={popup ? "grid gap-2" : "flex flex-wrap gap-1.5"}>
-            {question.choices.map((choice) => {
-              const selected = answers[question.id]?.includes(choice.label) ?? false;
-              return (
-                <button
-                  key={choice.label}
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => toggle(question, choice.label)}
-                  className={cn(
-                    "flex min-w-0 flex-col items-start rounded-lg border px-2.5 py-1.5 text-left text-sm",
-                    selected ? "border-primary/60 bg-primary/8 text-foreground ring-1 ring-primary/30" : "border-input bg-background/70 hover:bg-accent",
-                  )}
-                >
-                  <span className="flex items-center gap-1.5 font-medium">
-                    {question.multiSelect ? (
-                      <span className={cn("flex size-3.5 items-center justify-center rounded-[3px] border", selected && "border-primary bg-primary text-primary-foreground")}>
-                        {selected ? <CheckIcon className="size-2.5" /> : null}
-                      </span>
-                    ) : null}
-                    {choice.label}
-                  </span>
-                  {choice.description ? <span className="text-xs text-muted-foreground">{choice.description}</span> : null}
-                </button>
-              );
-            })}
-          </div>
-          {question.allowFreeText ? (
-            <input
-              value={free[question.id] ?? ""}
-              onChange={(event) => {
-                if (!question.multiSelect && event.target.value.trim()) setAnswers({ ...answers, [question.id]: [] });
-                setFree({ ...free, [question.id]: event.target.value });
-              }}
-              placeholder={t("request.otherPlaceholder")}
-              className="h-8 w-full max-w-sm rounded-md border border-input bg-background/70 px-2.5 text-sm outline-none placeholder:text-placeholder focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/24"
-            />
-          ) : null}
-        </fieldset>
-      ))}
-      <div className={cn("flex gap-2", popup && "justify-end border-t pt-3")}>
-        <Button size="sm" type="submit" disabled={!complete || sending}>
-          {t("request.submit")}
-        </Button>
-        <Button size="sm" type="button" variant="ghost-muted" disabled={sending} onClick={() => void respond({ type: "cancelled" })}>
-          {t("request.dismiss")}
-        </Button>
-      </div>
-    </form>
-  );
-  if (!popup) return form;
-  // Closing the dialog only hides it. Keep drafts until the request resolves.
-  return (
-    <>
-      <Button className="w-full justify-start" disabled={sending} variant="outline" onClick={() => setOpen(true)}>
-        {sending ? <Spinner className="size-4" /> : <ShieldQuestionIcon className="size-4 shrink-0 text-primary" />}
-        <span className="shrink-0">{sending ? t("common.loading") : t("request.waiting")}</span>
-        <span className="truncate text-muted-foreground">{questions[0]?.text}</span>
-      </Button>
-      {/* Avoid re-blurring a streaming transcript on every frame in WebView2. */}
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogPopup blur={false} className="max-h-[85dvh] w-[min(34rem,calc(100vw-2rem))] max-w-none">
-          <DialogTitle className="flex items-center gap-2 border-b px-5 py-4 pe-12 text-base">
-            <ShieldQuestionIcon className="size-5 text-primary" />
-            {t("request.waiting")}
-          </DialogTitle>
-          <div className="min-h-0 overflow-y-auto p-5 [overflow-wrap:anywhere]">
-            {item.detail ? <p className="mb-3 whitespace-pre-wrap text-sm">{item.detail}</p> : null}
-            {form}
-          </div>
-        </DialogPopup>
-      </Dialog>
-    </>
-  );
-}
 
 export const NoticeRow = memo(function NoticeRow({ item }: { item: ItemOf<"notice"> }) {
   const Icon = item.level === "error" ? CircleAlertIcon : item.level === "warning" ? TriangleAlertIcon : InfoIcon;

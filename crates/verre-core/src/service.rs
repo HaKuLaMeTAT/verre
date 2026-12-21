@@ -38,7 +38,7 @@ pub struct Core {
     registry: RwLock<Arc<Registry>>,
     pub(crate) registry_changed: watch::Sender<()>,
     theme: watch::Sender<WindowTheme>,
-    badge: watch::Sender<u32>,
+    badge: watch::Sender<BadgeParams>,
     language: watch::Sender<Option<String>>,
     notify_tx: broadcast::Sender<NotifyParams>,
     pub(crate) store: Arc<Index>,
@@ -90,7 +90,7 @@ impl Core {
         let local_prefs = home.prefs("local");
         let theme = watch::channel(window_theme(&local_prefs)).0;
         let language = watch::channel(window_language(&local_prefs)).0;
-        let badge = watch::channel(0).0;
+        let badge = watch::channel(BadgeParams::default()).0;
         match store.created_in_verre() {
             Ok(ids) if !ids.is_empty() => {
                 if let Err(error) = home.change_state(|state| {
@@ -169,7 +169,7 @@ impl Core {
         self.theme.subscribe()
     }
 
-    pub fn badge_watch(&self) -> watch::Receiver<u32> {
+    pub fn badge_watch(&self) -> watch::Receiver<BadgeParams> {
         self.badge.subscribe()
     }
 
@@ -185,12 +185,12 @@ impl Core {
         self.publish(ServerEvent::AppNavigate { thread_id });
     }
 
-    pub(crate) fn set_badge(&self, count: u32) {
+    pub(crate) fn set_badge(&self, params: BadgeParams) {
         self.badge.send_if_modified(|current| {
-            if *current == count {
+            if *current == params {
                 return false;
             }
-            *current = count;
+            *current = params;
             true
         });
     }
@@ -426,6 +426,77 @@ impl Core {
         let Ok(_refresh) = self.detection_refresh.try_lock() else {
             return;
         };
+        self.refresh_known_binaries().await;
+        let missing: Vec<_> = self
+            .detection
+            .read()
+            .unwrap()
+            .agents
+            .iter()
+            .flatten()
+            .filter(|info| !info.installed && self.check_agent_enabled(&info.id).is_ok())
+            .map(|info| info.id.clone())
+            .collect();
+        if missing.is_empty() || !self.presence.any_visible() {
+            return;
+        }
+        self.rediscover_missing().await;
+        let registry = self.registry();
+        let found = {
+            let registry = registry.clone();
+            tokio::task::spawn_blocking(move || {
+                missing
+                    .into_iter()
+                    .filter_map(|id| registry.get(&id).ok())
+                    .filter(|agent| agent.snapshot().is_some_and(|info| info.installed))
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default()
+        };
+        for agent in found {
+            let id = agent.id();
+            let Ok(_guard) = registry.enter(id, false).await else {
+                continue;
+            };
+            let mut info = agent.info().await;
+            self.merge_agent_rate_limits(&mut info);
+            let info = self.current_auth(vec![info]).pop().unwrap();
+            let mut detection = self.detection.write().unwrap();
+            if let Some(cached) = detection
+                .agents
+                .iter_mut()
+                .flatten()
+                .find(|cached| cached.id == id)
+            {
+                cached.clone_from(&info);
+                self.publish(ServerEvent::AgentChanged { agent: info });
+            }
+        }
+    }
+
+    /// Replaces agents whose binary has turned up since they were last looked for, such as one
+    /// that was being updated while Verre started. Callers hold `detection_refresh`.
+    async fn rediscover_missing(&self) {
+        let registry = self.registry();
+        let settings = self.home.settings();
+        let live = registry
+            .ids()
+            .filter(|id| self.sessions.has_live(id))
+            .cloned()
+            .collect();
+        let found =
+            tokio::task::spawn_blocking(move || registry.refresh_missing(&settings, &live)).await;
+        let Ok(Ok(Some((next, retired)))) = found else {
+            return;
+        };
+        retired.retire();
+        *self.registry.write().unwrap() = Arc::new(next);
+        self.registry_changed.send_replace(());
+        tokio::spawn(async move { retired.shutdown().await });
+    }
+
+    async fn refresh_known_binaries(&self) {
         let candidates: Vec<_> = self
             .detection
             .read()
@@ -613,13 +684,7 @@ impl Core {
                 return self.current_auth(agents.clone());
             }
         } else {
-            let settings = self.home.settings();
-            if let Ok(Some((next, retired))) = self.registry().refresh_missing(&settings) {
-                retired.retire();
-                *self.registry.write().unwrap() = Arc::new(next);
-                self.registry_changed.send_replace(());
-                tokio::spawn(async move { retired.shutdown().await });
-            }
+            self.rediscover_missing().await;
         }
         let previous = self
             .detection
@@ -2795,6 +2860,65 @@ mod tests {
         assert!(!update(&core, Some(false)).pinned);
     }
 
+    #[cfg(feature = "acp")]
+    #[tokio::test]
+    async fn agents_missing_at_startup_are_found_again_without_a_restart() {
+        // An entry that knows the full path sees the file itself; one that only knows a command
+        // name, like a desktop app's bundled CLI, has to be located again.
+        for (known_path, by_user) in [(true, false), (false, false), (false, true)] {
+            let root = tempfile::tempdir().unwrap();
+            let binary = root
+                .path()
+                .join(if cfg!(windows) { "late.exe" } else { "late" });
+            let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+            let mut agents: serde_json::Map<_, _> = ["claude", "codex"]
+                .into_iter()
+                .chain(crate::registry::ACP_BUILTINS.iter().map(|preset| preset.id))
+                .map(|id| (id.to_owned(), json!({"enabled": false})))
+                .collect();
+            agents.insert("late".into(), json!({"enabled": true}));
+            let late = json!({
+                "id": "late", "name": "Late", "command": binary, "args": [], "env": {}
+            });
+            home.update_settings(
+                json!({"agents": agents, "customAcpAgents": [late]}),
+                |_, _| Ok(()),
+            )
+            .unwrap();
+            let mut at_startup = home.settings();
+            if !known_path {
+                at_startup.custom_acp_agents[0].command = "verre-test-missing-agent".into();
+            }
+            let core = Core::new(home, Registry::from_settings(&at_startup).unwrap());
+            let late =
+                |agents: Vec<AgentInfo>| agents.into_iter().find(|a| a.id == "late").unwrap();
+            assert!(!late(core.agents(false).await).installed);
+
+            let _window = core.presence_join("local");
+            let mut events = core.events.subscribe();
+            core.refresh_binary_presence().await;
+            assert!(events.try_recv().is_err());
+
+            std::fs::write(&binary, "").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            if by_user {
+                core.agents(true).await;
+            } else {
+                core.refresh_binary_presence().await;
+                assert!(matches!(
+                    &*events.try_recv().unwrap(),
+                    ServerEvent::AgentChanged { agent } if agent.id == "late" && agent.installed
+                ));
+            }
+            let found = late(core.agents(false).await);
+            assert!(found.installed && found.path.is_some());
+        }
+    }
+
     #[tokio::test]
     async fn desktop_notification_respects_settings_and_emits_navigation() {
         let root = tempfile::tempdir().unwrap();
@@ -2803,11 +2927,22 @@ mod tests {
         let mut notifications = core.notify_subscribe();
         let mut badge = core.badge_watch();
         let mut language = core.language_watch();
-        assert_eq!(*badge.borrow(), 0);
+        assert_eq!(*badge.borrow(), BadgeParams::default());
         assert_eq!(*language.borrow(), None);
-        core.set_badge(3);
+        let attention = BadgeParams {
+            count: 3,
+            tone: BadgeTone::Attention,
+        };
+        core.set_badge(attention);
         assert!(badge.has_changed().unwrap());
-        assert_eq!(*badge.borrow_and_update(), 3);
+        assert_eq!(*badge.borrow_and_update(), attention);
+        let input = BadgeParams {
+            count: 3,
+            tone: BadgeTone::Input,
+        };
+        core.set_badge(input);
+        assert!(badge.has_changed().unwrap());
+        assert_eq!(*badge.borrow_and_update(), input);
         core.prefs_set("local", json!({"language": "zh"})).unwrap();
         assert!(language.has_changed().unwrap());
         assert_eq!(language.borrow_and_update().as_deref(), Some("zh"));

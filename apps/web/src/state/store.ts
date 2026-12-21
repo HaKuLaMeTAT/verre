@@ -37,7 +37,7 @@ import { insertBlock } from "~/lib/quote";
 import { randomId } from "~/lib/utils";
 import {
   type NotificationKind,
-  computeBadgeCount,
+  computeBadgeState,
   hasPopup,
   hasSound,
   playNotificationChime,
@@ -1074,7 +1074,7 @@ let started = false;
 let updateCheckTimer: ReturnType<typeof setTimeout> | null = null;
 let updateCheckDone = false;
 let badgeClearedOnFocus = false;
-let lastBadgeCount: number | null = null;
+let lastBadgeKey: string | null = null;
 let indexErrorShown = false;
 
 function syncBadge() {
@@ -1082,13 +1082,15 @@ function syncBadge() {
   if (!app) return;
   const notif = resolvedNotificationSettings(settings);
   const effectiveUnread = notif.badgeClear === "on_window_focus" && badgeClearedOnFocus ? {} : unreadCompleted;
-  const count = computeBadgeCount(threads, effectiveUnread, notif);
-  if (lastBadgeCount === count) return;
-  lastBadgeCount = count;
-  if (!app.remoteClient && connection === "open") {
-    void client().request("app.setBadge", { count }).catch(() => undefined);
+  const { count, tone } = computeBadgeState(threads, effectiveUnread, notif);
+  const key = `${count}:${tone}`;
+  if (lastBadgeKey === key) return;
+  lastBadgeKey = key;
+  const desktopShell = typeof window !== "undefined" && Boolean(window.__VERRE_DESKTOP__?.embeddedCore);
+  if (desktopShell && !app.remoteClient && connection === "open") {
+    void client().request("app.setBadge", { count, tone }).catch(() => undefined);
   } else {
-    setBrowserBadge(count);
+    setBrowserBadge(count, tone);
   }
 }
 
@@ -1127,7 +1129,7 @@ export function startSync() {
     if (status !== "open") return;
     reportPresence();
     if (info?.remoteClient) void syncPush(resolvedLanguage(usePrefs.getState().language)).catch(() => undefined);
-    lastBadgeCount = null;
+    lastBadgeKey = null;
     syncBadge();
     void syncLists()
       .then((completed) => {
@@ -1924,13 +1926,20 @@ export const actions = {
     );
   },
 
-  async forkThread(threadId: string, turnId?: string) {
+  async forkThread(
+    threadId: string,
+    turnId?: string,
+    draft?: ContentBlock[],
+  ): Promise<{ thread: ThreadSummary; restoredImages: boolean } | null> {
     try {
       const result = await client().request("threads.fork", { threadId, ...(turnId ? { turnId } : {}) });
       set({ threads: { ...get().threads, [result.thread.id]: result.thread } });
+      const restoredImages = draft ? actions.restoreDraft(result.thread.id, draft) : true;
       actions.navigate({ view: "thread", threadId: result.thread.id });
+      return { thread: result.thread, restoredImages };
     } catch (error) {
       toast.error(errorMessage(error));
+      return null;
     }
   },
 

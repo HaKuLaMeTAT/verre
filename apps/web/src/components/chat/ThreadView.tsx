@@ -43,7 +43,7 @@ import { ThreadDeleteMenuItem, ThreadResumeMenuItem, toggleThreadArchive } from 
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, Tip } from "../ui/overlay";
 import { Badge, Spinner } from "../ui/primitives";
-import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
+import { useHeaderChromeClass, useIntegratedTitleBar, useWindowDragProps } from "../WindowChrome";
 import { RpcFailure } from "~/api/protocol";
 import { Composer } from "./Composer";
 import { RequestItem } from "./Items";
@@ -192,7 +192,7 @@ function DockedRequests({ thread }: { thread: OpenThread }) {
 
   if (pending.length === 0) return null;
   return (
-    <div className="mx-auto mb-2 flex max-h-[45vh] w-full max-w-(--chat-content-max-width) flex-col gap-2 overflow-y-auto">
+    <div className="mx-auto mb-2 flex max-h-[55vh] w-full max-w-(--chat-content-max-width) flex-col gap-2 overflow-y-auto">
       {pending.map((item) => (
         <div key={JSON.stringify([threadId, item.id])} data-item-id={item.id} data-docked-request>
           <RequestItem item={item} threadId={threadId} popup={item === firstQuestion} />
@@ -373,6 +373,10 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const drag = useWindowDragProps();
+  const integrated = useIntegratedTitleBar();
+  const drawerOpen = useStore((s) => Boolean(s.rightDrawer));
+  // Keeps part of the bar draggable beside a long title; an open drawer's header does that itself.
+  const grip = integrated && !drawerOpen;
   const chromeClass = useHeaderChromeClass("main");
   const cwd = summary.cwd?.trim() ? summary.cwd : null;
   const quickChat = isQuickChatFolder(cwd, projects, app);
@@ -417,7 +421,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
   );
 
   return (
-    <header {...drag} className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-(--workspace-gutter)", chromeClass)}>
+    <header {...(editing ? undefined : drag)} className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-(--workspace-gutter)", chromeClass)}>
       <MobileSidebarButton />
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
         <Tip label={where}>
@@ -453,10 +457,11 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
           {summary.pinned && !editing ? <PinIcon className="size-3 shrink-0 text-muted-foreground/70" aria-label={t("thread.pinned")} /> : null}
         </div>
       </div>
+      {grip ? <div aria-hidden className="w-16 min-w-0 shrink self-stretch" /> : null}
       <div className="flex shrink-0 items-center gap-1">
         {!summary.resumable ? (
           <Tip label={t("thread.readOnlyHint", { agent: agent?.name ?? summary.agentId })}>
-            <Badge variant="warning">
+            <Badge variant="warning" data-no-drag>
               <LockIcon />
               <span className="max-sm:hidden">{t("thread.readOnly")}</span>
             </Badge>
