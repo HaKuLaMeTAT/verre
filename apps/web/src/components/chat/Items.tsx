@@ -43,7 +43,7 @@ import { useUnobservedBefore } from "./threadContext";
 import { useFindReveal } from "./threadFind";
 import { DiffBlock, JsonBlock, TerminalBlock, TextBlock, diffStats } from "./ToolDetails";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
-import { subagentActivity, subagentItems } from "./subagent";
+import { isGuardianReview, subagentActivity, subagentItems } from "./subagent";
 
 const toolIcons: Record<ToolKind, typeof WrenchIcon> = {
   read: FileTextIcon,
@@ -452,6 +452,7 @@ function ChildSessionCapsule({ threadId, call, callRunning }: { threadId: string
   const agentId = summary?.agentId ?? threadId.split(":")[0]!;
   const agent = useStore((s) => s.agents.find((a) => a.id === agentId));
   const active = useStore((s) => s.rightDrawer?.kind === "child" && s.rightDrawer.threadId === threadId);
+  if (isGuardianReview(summary)) return null;
   return (
     <button
       type="button"

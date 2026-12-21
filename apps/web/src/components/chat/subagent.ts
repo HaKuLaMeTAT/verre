@@ -1,4 +1,8 @@
-import type { Item, ItemOf } from "~/api/types";
+import type { Item, ItemOf, ThreadSummary } from "~/api/types";
+
+export function isGuardianReview(child?: Pick<ThreadSummary, "agentId" | "internal" | "title">) {
+  return child?.agentId === "codex" && child.internal && child.title === "Guardian review";
+}
 
 type Call = ItemOf<"tool_call">;
 

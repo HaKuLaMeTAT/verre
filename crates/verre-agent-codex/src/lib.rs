@@ -106,6 +106,12 @@ impl Agent for CodexAgent {
         "codex"
     }
 
+    fn runtime_running(&self) -> bool {
+        self.app.try_lock().is_ok_and(|slot| {
+            slot.as_ref().is_some_and(|app| !app.state.lock().unwrap().closed)
+        })
+    }
+
     fn snapshot(&self) -> Option<AgentInfo> {
         let installed = self
             .spec

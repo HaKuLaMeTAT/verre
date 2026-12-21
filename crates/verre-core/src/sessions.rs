@@ -1459,7 +1459,7 @@ impl Thread {
 
     async fn send_now(
         &self,
-        core: &Core,
+        core: &Arc<Core>,
         session: Arc<dyn Session>,
         content: Vec<ContentBlock>,
     ) -> Result<()> {
@@ -2119,9 +2119,11 @@ impl Thread {
             Release::Idle(_) => "idle",
             Release::Detach { .. } => "user detach",
         };
-        core.home.log(&format!(
-            "Released {id} ({reason}); {background} background process(es) were running"
-        ));
+        if background != 0 || reason != "shutdown" {
+            core.home.log(&format!(
+                "Released {id} ({reason}); {background} background process(es) were running"
+            ));
+        }
         session.detach().await;
         self.persist_log(&core, &id, &session);
         registry.request_release(&agent_id);

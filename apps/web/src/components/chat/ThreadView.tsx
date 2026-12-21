@@ -50,6 +50,7 @@ import { RequestItem } from "./Items";
 import { SignInCard } from "./NewThread";
 import { prepare } from "./OptionPicker";
 import { sourceLabel } from "./sourceLabel";
+import { isGuardianReview } from "./subagent";
 import { Timeline, isPendingRequest } from "./Timeline";
 
 let expandChildrenOnLoad = new URLSearchParams(location.search).get("expand") === "children";
@@ -103,7 +104,11 @@ export function ThreadView({ threadId }: { threadId: string }) {
 
   const firstChild = useStore((s) => {
     if (!expandChildrenOnLoad) return undefined;
-    for (const item of s.open[threadId]?.items ?? []) if (item.type === "tool_call" && item.childThreadIds[0]) return item.childThreadIds[0];
+    for (const item of s.open[threadId]?.items ?? []) {
+      if (item.type !== "tool_call") continue;
+      const child = item.childThreadIds.find((id) => !isGuardianReview(s.threads[id] ?? s.open[id]?.summary));
+      if (child) return child;
+    }
     return undefined;
   });
   useEffect(() => {

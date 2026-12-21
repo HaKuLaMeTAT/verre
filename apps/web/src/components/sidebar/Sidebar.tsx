@@ -33,6 +33,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { isGuardianReview } from "../chat/subagent";
 import type { AppInfo, Project, ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
 import { normalizePathKey as normalize, relativeTime } from "~/lib/format";
@@ -1238,7 +1239,7 @@ export function SidebarContent() {
       const parent = thread.parent?.threadId;
       if (thread.archived || !parent || !wanted.has(parent)) continue;
       // Internal search results can already be in the store before expansion.
-      if (thread.agentId === "codex" && thread.internal && thread.title === "Guardian review") continue;
+      if (isGuardianReview(thread)) continue;
       const list = map.get(parent);
       if (list) list.push(thread);
       else map.set(parent, [thread]);

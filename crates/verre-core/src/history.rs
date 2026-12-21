@@ -286,6 +286,9 @@ impl Core {
             let registry = self.registry();
             let mut jobs = JoinSet::new();
             for agent in registry.all().cloned() {
+                if self.check_agent_enabled(agent.id()).is_err() {
+                    continue;
+                }
                 let core = self.clone();
                 let registry = registry.clone();
                 jobs.spawn(async move { core.watch_agent(&registry, agent).await });
@@ -327,7 +330,9 @@ impl Core {
         let (wake, mut changed) = mpsc::channel(1);
         let agent_id = id.to_owned();
         let session_file = sessions.as_ref().map(|watch| watch.relevant);
-        let mut watcher =
+        let mut watcher = if watch_paths.is_empty() {
+            None
+        } else {
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                 if event.is_err()
                     || event.is_ok_and(|event| {
@@ -345,7 +350,8 @@ impl Core {
                     let _ = wake.try_send(());
                 }
             })
-            .ok();
+            .ok()
+        };
         let mut watched = HashMap::new();
         let mut state = WatchState::default();
         let mut installed = agent.snapshot().is_none_or(|info| info.installed);
@@ -370,13 +376,15 @@ impl Core {
             }
             if enabled {
                 let presence = self.presence.snapshot(id);
+                // Keep disk history available without booting an agent to fill gaps.
+                let running = agent.runtime_running();
                 let input = WatchInput {
                     disk_store,
-                    installed,
+                    installed: installed && running,
                     fully_watched: watcher.is_some() && watched.len() == watch_paths.len(),
                     requested,
                     explicit,
-                    runtime_running: agent.runtime_running(),
+                    runtime_running: running && !disk_store,
                     visible: presence.visible,
                     returned_at: presence.returned_at,
                     has_open: presence.has_open,
@@ -394,10 +402,14 @@ impl Core {
                 }
             }
             requested = false;
-            let interval = if state.queue.is_empty() {
-                Duration::from_secs(3)
-            } else {
+            let interval = if !state.queue.is_empty() {
                 Duration::from_millis(250)
+            } else if !disk_store && !agent.runtime_running() {
+                Duration::from_secs(30)
+            } else if !self.presence.any_visible() {
+                Duration::from_secs(15)
+            } else {
+                Duration::from_secs(3)
             };
             tokio::select! {
                 _ = time::sleep(interval) => {},
@@ -450,7 +462,8 @@ impl Core {
                 state.total = synced.total;
                 state.offline = synced.offline.or(state.offline);
                 state.failed.extend(synced.failures.drain(..));
-                if (synced.indexed > 0 && state.queue.is_empty()) || synced.failed > 0 {
+                let notable = synced.indexed >= 10 || started.elapsed() >= Duration::from_secs(1);
+                if synced.failed > 0 || (notable && synced.indexed > 0 && state.queue.is_empty()) {
                     self.home.log(&format!(
                         "History {id}: {} sessions, {} transcripts indexed, {} failed ({:.2?})",
                         synced.total,
@@ -495,7 +508,8 @@ impl Core {
         state.queue = std::mem::take(&mut synced.queue);
         state.scanned = synced.scanned;
         state.failed.extend(synced.failures.drain(..));
-        if state.queue.is_empty() && (synced.indexed > 0 || synced.failed > 0) {
+        let notable = synced.indexed >= 10 || started.elapsed() >= Duration::from_secs(1);
+        if synced.failed > 0 || (notable && synced.indexed > 0 && state.queue.is_empty()) {
             self.home.log(&format!(
                 "History {}: {} sessions, {} transcripts indexed, {} failed ({:.2?})",
                 agent.id(),
@@ -962,7 +976,7 @@ impl Core {
                     .await?;
                     *current += 1;
                     let elapsed = read_start.elapsed();
-                    if elapsed >= Duration::from_millis(250) {
+                    if elapsed >= Duration::from_secs(2) {
                         self.home.log(&format!(
                             "History index {id} read={}ms prepare={}ms wait={}ms store={}ms",
                             read_time.as_millis(), (prepared - read_time).as_millis(),

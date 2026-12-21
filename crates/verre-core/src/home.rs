@@ -218,6 +218,14 @@ impl Home {
         self.settings.lock().unwrap().clone()
     }
 
+    pub(crate) fn agent_enabled(&self, id: &str) -> bool {
+        self.settings.lock().unwrap().agents.get(id).is_none_or(|config| config.enabled)
+    }
+
+    pub(crate) fn idle_release_minutes(&self) -> u32 {
+        self.settings.lock().unwrap().idle_release_minutes
+    }
+
     pub fn close_to_tray(&self) -> bool {
         self.settings.lock().unwrap().close_to_tray
     }

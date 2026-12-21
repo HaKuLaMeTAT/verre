@@ -232,7 +232,12 @@ impl Connection {
             let _ = sender.send(reply);
         }))?;
         let pending = Pending(self, id);
-        let timeout = if method == "authenticate" { 300 } else { 30 };
+        // A cold DSH process can still be loading its profile when normal RPCs would expire.
+        let timeout = match (self.agent_id.as_str(), method) {
+            (_, "authenticate") => 300,
+            ("deepseek", "initialize") => 90,
+            _ => 30,
+        };
         let result = tokio::time::timeout(Duration::from_secs(timeout), async {
             self.write(json!({ "id": id, "method": method, "params": params }))
                 .await?;

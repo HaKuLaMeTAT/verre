@@ -408,6 +408,9 @@ impl Core {
         let Ok(_refresh) = self.detection_refresh.try_lock() else {
             return;
         };
+        if !self.presence.any_visible() {
+            return;
+        }
         self.refresh_known_binaries().await;
         let missing: Vec<_> = self
             .detection
@@ -419,7 +422,7 @@ impl Core {
             .filter(|info| !info.installed && self.check_agent_enabled(&info.id).is_ok())
             .map(|info| info.id.clone())
             .collect();
-        if missing.is_empty() || !self.presence.any_visible() {
+        if missing.is_empty() {
             return;
         }
         self.rediscover_missing().await;
@@ -437,23 +440,24 @@ impl Core {
             .unwrap_or_default()
         };
         for agent in found {
-            let id = agent.id();
-            let Ok(_guard) = registry.enter(id, false).await else {
-                continue;
-            };
-            let mut info = agent.info().await;
-            self.merge_agent_rate_limits(&mut info);
-            let info = self.current_auth(vec![info]).pop().unwrap();
-            let mut detection = self.detection.write().unwrap();
-            if let Some(cached) = detection
-                .agents
-                .iter_mut()
-                .flatten()
-                .find(|cached| cached.id == id)
-            {
-                cached.clone_from(&info);
-                self.publish(ServerEvent::AgentChanged { agent: info });
+            if let Some(info) = agent.snapshot() {
+                self.publish_agent_info(info);
             }
+        }
+    }
+
+    fn publish_agent_info(&self, mut info: AgentInfo) {
+        self.merge_agent_rate_limits(&mut info);
+        let info = self.current_auth(vec![info]).pop().unwrap();
+        let mut detection = self.detection.write().unwrap();
+        if let Some(cached) = detection
+            .agents
+            .iter_mut()
+            .flatten()
+            .find(|cached| cached.id == info.id)
+        {
+            cached.clone_from(&info);
+            self.publish(ServerEvent::AgentChanged { agent: info });
         }
     }
 
@@ -549,7 +553,7 @@ impl Core {
         let mut last_upkeep = None::<std::time::Instant>;
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
-            let minutes = self.home.settings().idle_release_minutes;
+            let minutes = self.home.idle_release_minutes();
             let idle = (minutes != 0).then(|| Duration::from_secs(u64::from(minutes) * 60));
             self.sessions.maintenance(idle).await;
             self.registry()
@@ -629,13 +633,7 @@ impl Core {
     }
 
     pub(crate) fn check_agent_enabled(&self, id: &str) -> Result<()> {
-        if self
-            .home
-            .settings()
-            .agents
-            .get(id)
-            .is_some_and(|config| !config.enabled)
-        {
+        if !self.home.agent_enabled(id) {
             return Err(AgentError::new(
                 ErrorCode::AgentUnavailable,
                 format!("Agent is disabled: {id}"),
@@ -651,20 +649,21 @@ impl Core {
             }
         }
         let guard = self.detection_refresh.lock().await;
-        self.agents_with_lock(refresh, guard).await
+        self.agents_with_lock(refresh, None, guard).await
     }
 
     async fn agents_with_lock(
         &self,
         refresh: bool,
+        reconfigured: Option<&BTreeSet<String>>,
         _lock: tokio::sync::MutexGuard<'_, ()>,
     ) -> Vec<AgentInfo> {
-        if !refresh {
+        if refresh {
+            self.rediscover_missing().await;
+        } else if reconfigured.is_none() {
             if let Some(agents) = self.detection.read().unwrap().agents.as_ref() {
                 return self.current_auth(agents.clone());
             }
-        } else {
-            self.rediscover_missing().await;
         }
         let previous = self
             .detection
@@ -674,15 +673,16 @@ impl Core {
             .clone()
             .unwrap_or_default();
         let mut tasks = tokio::task::JoinSet::new();
-        let mut disabled_agents = Vec::new();
+        let mut agents = Vec::new();
         let mut disabled_ids = BTreeSet::new();
-        let mut seed_map: BTreeMap<String, AgentInfo> = BTreeMap::new();
         let registry = self.registry();
         for agent in registry.all() {
+            let cached = previous
+                .iter()
+                .find(|entry| entry.id == agent.id())
+                .filter(|_| !reconfigured.is_some_and(|ids| ids.contains(agent.id())));
             if self.check_agent_enabled(agent.id()).is_err() {
-                let info = previous
-                    .iter()
-                    .find(|info| info.id == agent.id())
+                let info = cached
                     .cloned()
                     .or_else(|| agent.snapshot())
                     .unwrap_or_else(|| crate::registry::disabled_info(agent.id()));
@@ -695,17 +695,15 @@ impl Core {
                     ..info
                 };
                 disabled_ids.insert(entry.id.clone());
-                seed_map.insert(entry.id.clone(), entry.clone());
-                disabled_agents.push(entry);
+                agents.push(entry);
                 continue;
             }
-            if let Some(snapshot) = previous
-                .iter()
-                .find(|info| info.id == agent.id())
-                .cloned()
-                .or_else(|| agent.snapshot())
-            {
-                seed_map.insert(snapshot.id.clone(), snapshot);
+            // Enumeration is local. Only an explicit refresh probes every enabled agent.
+            if !refresh {
+                if let Some(snapshot) = cached.cloned().or_else(|| agent.snapshot()) {
+                    agents.push(snapshot);
+                    continue;
+                }
             }
             let agent = agent.clone();
             let Ok(guard) = registry.enter(agent.id(), true).await else {
@@ -716,37 +714,9 @@ impl Core {
                 agent.info().await
             });
         }
-        let stream_progress = !refresh
-            && previous.is_empty()
-            && tasks.len() > 1
-            && seed_map.values().any(|info| info.installed);
-        if stream_progress {
-            let mut seeded: Vec<_> = seed_map.values().cloned().collect();
-            for info in &mut seeded {
-                if !disabled_ids.contains(&info.id) {
-                    self.merge_agent_rate_limits(info);
-                }
-            }
-            let seeded = self.current_auth(seeded);
-            self.publish(ServerEvent::AgentsUpdated { agents: seeded });
-        }
-        let mut agents = disabled_agents;
         while let Some(result) = tasks.join_next().await {
             match result {
-                Ok(info) => {
-                    if stream_progress && !tasks.is_empty() && info.installed {
-                        seed_map.insert(info.id.clone(), info.clone());
-                        let mut partial: Vec<_> = seed_map.values().cloned().collect();
-                        for entry in &mut partial {
-                            if !disabled_ids.contains(&entry.id) {
-                                self.merge_agent_rate_limits(entry);
-                            }
-                        }
-                        let partial = self.current_auth(partial);
-                        self.publish(ServerEvent::AgentsUpdated { agents: partial });
-                    }
-                    agents.push(info);
-                }
+                Ok(info) => agents.push(info),
                 Err(error) => self.home.log(&format!("Agent detection failed: {error}")),
             }
         }
@@ -916,7 +886,7 @@ impl Core {
         }
         if let Ok(guard) = self.detection_refresh.try_lock() {
             return self
-                .agents_with_lock(false, guard)
+                .agents_with_lock(false, None, guard)
                 .await
                 .into_iter()
                 .find(|agent| agent.id == id)
@@ -938,8 +908,12 @@ impl Core {
         }
         let registry = self.registry();
         let agent = registry.get(id)?;
-        let _guard = registry.enter(id, true).await?;
-        let mut info = agent.info().await;
+        let mut info = if let Some(info) = agent.snapshot() {
+            info
+        } else {
+            let _guard = registry.enter(id, true).await?;
+            agent.info().await
+        };
         self.merge_agent_rate_limits(&mut info);
         Ok(self.current_auth(vec![info]).pop().unwrap())
     }
@@ -992,7 +966,7 @@ impl Core {
     }
 
     pub(crate) async fn user_agent_call<T, F: Future<Output = Result<T>>>(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         call: impl FnMut() -> F,
     ) -> Result<T> {
@@ -1001,14 +975,26 @@ impl Core {
     }
 
     pub(crate) async fn user_agent_call_on<T, F: Future<Output = Result<T>>>(
-        &self,
+        self: &Arc<Self>,
         registry: &Registry,
         id: &str,
         mut call: impl FnMut() -> F,
     ) -> Result<T> {
         let agent = registry.get(id)?;
         let _guard = registry.enter(id, true).await?;
+        let cold = !agent.runtime_running();
+        let started = std::time::Instant::now();
         let result = call().await;
+        if cold && started.elapsed() >= Duration::from_secs(10) {
+            self.home.log(&format!(
+                "Cold agent call {id} elapsed={}ms error={:?}",
+                started.elapsed().as_millis(),
+                result.as_ref().err().map(|error| &error.code)
+            ));
+        }
+        if cold && agent.runtime_running() {
+            self.probe_agent(Arc::clone(&agent), false);
+        }
         if !result
             .as_ref()
             .is_err_and(|error| error.code == ErrorCode::AuthRequired)
@@ -1048,7 +1034,7 @@ impl Core {
     }
 
     pub(crate) async fn agent_mentions(
-        &self,
+        self: &Arc<Self>,
         params: AgentMentionsParams,
     ) -> Result<AgentMentionsResult> {
         self.check_agent_enabled(&params.agent_id)?;
@@ -1067,6 +1053,42 @@ impl Core {
             .user_agent_call_on(&registry, agent.id(), || agent.mentions(&cwd))
             .await?;
         Ok(AgentMentionsResult { targets })
+    }
+
+    // Coalesce composer reloads and a concurrent first send. The registry read
+    // guard keeps the selected runtime alive but never blocks user calls.
+    fn probe_agent(self: &Arc<Self>, agent: Arc<dyn verre_agent_api::Agent>, warm: bool) {
+        let core = Arc::clone(self);
+        tokio::spawn(async move {
+            let registry = core.registry();
+            let id = agent.id();
+            let Some(_probe) = registry.try_probe(id) else {
+                return;
+            };
+            if !registry.get(id).is_ok_and(|current| Arc::ptr_eq(&current, &agent))
+                || core.check_agent_enabled(id).is_err()
+                || (!warm && !agent.runtime_running())
+            {
+                return;
+            }
+            let Ok(_guard) = registry.enter(id, false).await else {
+                return;
+            };
+            let start = std::time::Instant::now();
+            let info = agent.info().await;
+            if warm && (info.error.is_some() || start.elapsed() >= Duration::from_secs(5)) {
+                core.home.log(&format!(
+                    "Agent warmup {id} elapsed={}ms ready={}",
+                    start.elapsed().as_millis(), agent.runtime_running()
+                ));
+            }
+            if core.registry().get(id).is_ok_and(|current| Arc::ptr_eq(&current, &agent))
+                && core.check_agent_enabled(id).is_ok()
+            {
+                core.publish_agent_info(info);
+                core.history_requested.notify_waiters();
+            }
+        });
     }
 
     pub(crate) async fn agent_options(
@@ -1161,6 +1183,10 @@ impl Core {
                     .dsh_options(&self.home, selected.get("model").map(String::as_str))
                     .await
                 {
+                    // The picker is ready. Overlap DSH startup with composing, never session/new.
+                    if !agent.runtime_running() {
+                        self.probe_agent(Arc::clone(&agent), true);
+                    }
                     return Ok(options);
                 }
             }
@@ -1209,6 +1235,9 @@ impl Core {
         shown: &AgentOptionsResult,
     ) {
         const AGAIN: Duration = Duration::from_secs(600);
+        if agent.id() == "deepseek" && !agent.runtime_running() {
+            self.probe_agent(Arc::clone(agent), true);
+        }
         if agent.options_need_session() || !agent.options_are_passive() {
             return;
         }
@@ -1481,8 +1510,7 @@ impl Core {
             }
             self.registry_changed.send_replace(());
             tokio::spawn(async move { retired.shutdown().await });
-            drop(refresh);
-            self.agents(true).await;
+            self.agents_with_lock(false, Some(&reconfigured), refresh).await;
         }
         Ok(updated)
     }

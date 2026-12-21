@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { ItemOf } from "~/api/types";
-import { subagentActivity, subagentItems } from "./subagent";
+import { isGuardianReview, subagentActivity, subagentItems } from "./subagent";
+
+it("only hides internal Codex Guardian reviews", () => {
+  const review = { agentId: "codex", internal: true, title: "Guardian review" };
+  expect(isGuardianReview(review)).toBe(true);
+  expect(isGuardianReview({ ...review, internal: false })).toBe(false);
+  expect(isGuardianReview({ ...review, title: "Code review" })).toBe(false);
+  expect(isGuardianReview({ ...review, agentId: "deepseek" })).toBe(false);
+  expect(isGuardianReview(undefined)).toBe(false);
+});
 
 function call(output: unknown): ItemOf<"tool_call"> {
   return {

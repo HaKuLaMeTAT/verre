@@ -64,6 +64,7 @@ pub struct AcpAgent {
     steering: bool,
     version: OnceCell<Option<String>>,
     runtimes: Mutex<HashMap<RuntimeKey, RuntimeSlot>>,
+    last_shared_failure: Mutex<Option<(Instant, AgentError)>>,
     directories: Mutex<HashMap<String, PathBuf>>,
     connections: Mutex<Vec<Weak<Connection>>>,
     /// Whether the last runtime that started can load or resume sessions; kept after it exits.
@@ -140,6 +141,7 @@ impl AcpAgent {
             runtime_scope: RuntimeScope::Shared,
             version: OnceCell::new(),
             runtimes: Mutex::new(HashMap::new()),
+            last_shared_failure: Mutex::new(None),
             directories: Mutex::new(HashMap::new()),
             connections: Mutex::new(Vec::new()),
             resumes: Mutex::new(None),
@@ -260,6 +262,7 @@ impl AcpAgent {
     async fn runtime(&self, cwd: Option<&Path>) -> Result<Arc<Runtime>> {
         let key = self.runtime_key(cwd);
         let slot = self.runtime_slot(key.clone());
+        let requested = Instant::now();
         let mut current = slot.lock().await;
         if let Some(runtime) = current
             .as_ref()
@@ -269,6 +272,15 @@ impl AcpAgent {
             return Ok(Arc::clone(runtime));
         }
         *current = None;
+        // A send queued behind a failed shared handshake must not wait through a second
+        // timeout. A new request made after the failure is free to retry.
+        if self.runtime_scope == RuntimeScope::Shared {
+            let mut last = self.last_shared_failure.lock().unwrap();
+            if let Some((_, error)) = last.as_ref().filter(|(at, _)| *at >= requested) {
+                return Err(error.clone());
+            }
+            *last = None;
+        }
         let mut spec = self.resolved_spec()?;
         match (&key, cwd) {
             (RuntimeKey::Workspace(_), Some(cwd)) => {
@@ -297,7 +309,13 @@ impl AcpAgent {
             .await;
         let initial = match initial {
             Ok(initial) => initial,
-            Err(error) => return Err(connection.startup_error(error).await),
+            Err(error) => {
+                let error = connection.startup_error(error).await;
+                if self.runtime_scope == RuntimeScope::Shared {
+                    *self.last_shared_failure.lock().unwrap() = Some((Instant::now(), error.clone()));
+                }
+                return Err(error);
+            }
         };
         if initial["protocolVersion"].as_u64() != Some(1) {
             return Err(AgentError::new(

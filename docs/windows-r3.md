@@ -1,4 +1,4 @@
-# Build the R22 desktop app on Windows x64
+# Build the R23 desktop app on Windows x64
 
 Run these commands in PowerShell from the repository root. Use the GNU Rust toolchain (tested with Rust 1.100.1), MinGW-w64 gcc and ar, Python 3, Node 24 and pnpm. The web build must finish before Cargo embeds its assets.
 
@@ -14,6 +14,16 @@ cargo rustc --locked --release -p verre-desktop --bin verre-desktop -- -L "nativ
 
 Quit any existing Verre instance, including the tray app. Copy just `target/release/verre-desktop.exe` into a separate folder and run it there. Keep the filename. The release build always uses the embedded UI. Keep the matching `browser-host` and `computer-host` folders beside the EXE to use the optional desktop tools.
 
-The script packages the Microsoft loader from the locked webview2-com-sys 0.39.1 crate. Update its SDK path when upgrading that dependency. At launch the app caches the loader under `VERRE_HOME` (default `~/.verre`) and compares it with the embedded bytes before loading it. The system WebView2 runtime is still required. App data stays outside the executable.
+### Package the portable app and optional hosts
+
+Stage `verre-desktop.exe` and `LICENSE` in a clean directory. Add `verification.md` if needed. Use a separate staging directory for the prebuilt hosts. The browser directory contains the Playwright MCP npm package files and installed dependencies. The Computer Use directory contains the host script, capture and cursor helpers, and a runtime.txt pointing to the local Codex resources. Check the path before distribution.
+
+~~~powershell
+python scripts/package-windows.py .\stage .\release --hosts .\addons
+~~~
+
+Omit `--hosts` for the main ZIP alone. Extract each optional ZIP into the directory containing the EXE. Browser and Chrome share the browser host. Existing Codex arguments may reference absolute paths, so keep those directories when updating in place. No host is registered by unpacking it.
+
+The loader script packages the Microsoft loader from the locked webview2-com-sys 0.39.1 crate. Update its SDK path when upgrading that dependency. At launch the app caches the loader under `VERRE_HOME` (default `~/.verre`) and compares it with the embedded bytes before loading it. The system WebView2 runtime is still required. App data stays outside the executable.
 
 The R3 build started on Windows 10 1909 with WebView2 installed. The smoke test covered the embedded UI, archive and storage settings, and DeepSeek Harness detection. It did not send a live DeepSeek prompt through Verre.

@@ -60,6 +60,7 @@ struct Entry {
     agent: Arc<dyn Agent>,
     access: Arc<RwLock<()>>,
     activity: Mutex<Activity>,
+    probe: tokio::sync::Mutex<()>,
     retired: AtomicBool,
 }
 
@@ -85,6 +86,7 @@ impl Registry {
                 Arc::new(Entry {
                     agent,
                     access: Arc::new(RwLock::new(())),
+                    probe: tokio::sync::Mutex::new(()),
                     activity: Mutex::new(Activity {
                         warm_since: Instant::now(),
                         last_release: None,
@@ -212,6 +214,10 @@ impl Registry {
             })
     }
 
+    pub(crate) fn try_probe(&self, id: &str) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        self.agents.get(id)?.probe.try_lock().ok()
+    }
+
     pub fn all(&self) -> impl Iterator<Item = &Arc<dyn Agent>> {
         self.agents.values().map(|entry| &entry.agent)
     }
@@ -286,6 +292,9 @@ impl Registry {
                 continue;
             };
             if entry.retired.load(Ordering::Acquire) {
+                continue;
+            }
+            if !entry.activity.lock().unwrap().in_use {
                 continue;
             }
             entry.agent.maintain().await;
