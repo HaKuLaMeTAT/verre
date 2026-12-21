@@ -43,7 +43,7 @@ function detect(): DesktopChromeState {
     };
   }
   const params = new URLSearchParams(location.search);
-  if (import.meta.env.DEV || import.meta.env.VITE_MOCK === "1" || params.get("mock") === "1") {
+  if (import.meta.env.DEV || import.meta.env.MODE === "mock") {
     const preview = params.get("chrome");
     if (preview === "windows") return { ...WEB, platform: "windows", chrome: "custom" };
     if (preview === "macos") return { ...WEB, platform: "macos", chrome: "overlay" };
@@ -144,10 +144,6 @@ export async function setLaunchAtLogin(enabled: boolean): Promise<boolean> {
 }
 
 export function canPickSystemFolder() {
-  return state.chrome !== "web" && !!window.__TAURI_INTERNALS__?.invoke;
-}
-
-export function canOpenRemoteHost() {
   return state.chrome !== "web" && !!window.__TAURI_INTERNALS__?.invoke;
 }
 

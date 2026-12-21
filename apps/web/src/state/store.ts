@@ -2,7 +2,6 @@ import { useMemo } from "react";
 import { create } from "zustand";
 import { authApi, client } from "~/api/client";
 import { type ConnectionStatus, RpcFailure } from "~/api/protocol";
-import { getSession, pairedDraftStorageKey } from "~/api/session";
 import type {
   AgentInfo,
   AppInfo,
@@ -13,7 +12,6 @@ import type {
   OpenTarget,
   Project,
   QueuedMessage,
-  RemoteStatus,
   StorageStatus,
   RequestResolution,
   RewindFilesResult,
@@ -25,14 +23,11 @@ import type {
   ThreadStatus,
   ThreadSummary,
   ThreadUsage,
-  UpdateCheckResult,
-  VoiceStatus,
   WorktreesResult,
 } from "~/api/types";
 import { translate } from "~/i18n";
 import { getDesktopChrome, subscribeDesktopChrome } from "~/lib/desktopChrome";
 import { normalizePathKey } from "~/lib/format";
-import { syncPush } from "~/lib/push";
 import { insertBlock } from "~/lib/quote";
 import { randomId } from "~/lib/utils";
 import {
@@ -118,9 +113,9 @@ export type Route =
   | { view: "new"; projectPath: string | null; agentId: string | null }
   | { view: "settings"; section: SettingsSection };
 
-export type SettingsSection = "general" | "threads" | "appearance" | "notifications" | "keyboard" | "agents" | "voice" | "remote" | "storage" | "about";
+export type SettingsSection = "general" | "threads" | "appearance" | "notifications" | "keyboard" | "agents" | "storage" | "about";
 
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = ["general", "threads", "appearance", "notifications", "keyboard", "agents", "voice", "remote", "storage", "about"];
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = ["general", "threads", "appearance", "notifications", "keyboard", "agents", "storage", "about"];
 
 export type RightDrawer =
   | { kind: "raw" }
@@ -177,7 +172,6 @@ interface State {
   pendingEdits: Record<string, PendingEdit[]>;
   threadsLoaded: boolean;
   open: Record<string, OpenThread>;
-  remote: RemoteStatus | null;
   storage: StorageStatus | null;
   route: Route;
   filters: Filters;
@@ -205,13 +199,6 @@ interface State {
   gitStatus: Record<string, GitStatusResult>;
   /** Read-only list of Git worktrees per working directory. */
   worktrees: Record<string, WorktreesResult>;
-  voice: VoiceStatus | null;
-  voiceProgress: { stage: string; downloadedBytes: number; totalBytes: number; done: boolean; error: string | null } | null;
-  updateCheck: UpdateCheckResult | null;
-  updateChecking: boolean;
-  updateInstalling: boolean;
-  updateConfirm: string | null;
-  updateProgress: { stage: string; downloadedBytes: number; totalBytes: number | null; done: boolean; error: string | null } | null;
 }
 
 export function routeFromLocation(): Route {
@@ -325,7 +312,7 @@ function storedLastThread() {
 }
 
 /** A launch at the root reopens the thread this browser had open last. The fragment stays: the
- * sign-in token and pairing code are read from it after the store is created. */
+ * sign-in token is read from it after the store is created. */
 function launchRoute(): Route {
   const route = routeFromLocation();
   const last = recovery ? recovery.threadId : storedLastThread();
@@ -397,7 +384,6 @@ export const useStore = create<State>(() => ({
   pendingEdits: {},
   threadsLoaded: false,
   open: {},
-  remote: null,
   storage: null,
   route: getDesktopChrome().embeddedCore ? routeFromLocation() : launchRoute(),
   filters: sanitizeFilters(getPrefs().filters),
@@ -419,13 +405,6 @@ export const useStore = create<State>(() => ({
   unreadCompleted: getStoredUnreadCompleted(),
   gitStatus: {},
   worktrees: {},
-  voice: null,
-  voiceProgress: null,
-  updateCheck: null,
-  updateChecking: false,
-  updateInstalling: false,
-  updateConfirm: null,
-  updateProgress: null,
 }));
 
 const set = useStore.setState;
@@ -509,7 +488,7 @@ function alertThread(thread: ThreadSummary, kind: NotificationKind, key: "notify
   const { app, settings } = get();
   const notif = resolvedNotificationSettings(settings);
   if (hasSound(notif.mode)) void playNotificationChime(kind);
-  if (!app || app.remoteClient || !hasPopup(notif.mode)) return;
+  if (!app || !hasPopup(notif.mode)) return;
   const lang = resolvedLanguage(usePrefs.getState().language);
   void client()
     .request("app.notify", { title: thread.title, body: translate(lang, key), threadId: thread.id })
@@ -737,25 +716,11 @@ function handleEvent(event: ServerEvent) {
     case "projects.updated":
       set({ projects: event.data.projects });
       break;
-    case "remote.updated":
-      set({ remote: event.data.status });
-      break;
     case "storage.updated":
       actions.setStorage(event.data.status);
       break;
     case "app.navigate":
       actions.navigate({ view: "thread", threadId: event.data.threadId });
-      break;
-    case "voice.progress":
-      set({ voiceProgress: event.data });
-      if (event.data.done) void actions.refreshVoice();
-      break;
-    case "update.progress":
-      set({
-        updateProgress: event.data,
-        updateInstalling: !event.data.done,
-      });
-      if (event.data.error) toast.error(event.data.error);
       break;
     case "index.progress":
       break;
@@ -895,9 +860,8 @@ async function loadLists() {
   const meta = Promise.all([
     api.request("projects.list", {}),
     api.request("settings.get", {}).catch(() => null),
-    api.request("voice.status", {}).catch(() => null),
-  ]).then(([projects, settings, voice]) => {
-    set({ projects: projects.projects, ...(settings ? { settings } : {}), ...(voice ? { voice } : {}) });
+    ]).then(([projects, settings]) => {
+      set({ projects: projects.projects, ...(settings ? { settings } : {}) });
   });
   meta.catch(() => undefined);
   if (prefsLoaded) {
@@ -1071,8 +1035,6 @@ async function syncLists(): Promise<boolean> {
 }
 
 let started = false;
-let updateCheckTimer: ReturnType<typeof setTimeout> | null = null;
-let updateCheckDone = false;
 let badgeClearedOnFocus = false;
 let lastBadgeKey: string | null = null;
 let indexErrorShown = false;
@@ -1087,7 +1049,7 @@ function syncBadge() {
   if (lastBadgeKey === key) return;
   lastBadgeKey = key;
   const desktopShell = typeof window !== "undefined" && Boolean(window.__VERRE_DESKTOP__?.embeddedCore);
-  if (desktopShell && !app.remoteClient && connection === "open") {
+  if (desktopShell && connection === "open") {
     void client().request("app.setBadge", { count, tone }).catch(() => undefined);
   } else {
     setBrowserBadge(count, tone);
@@ -1108,27 +1070,19 @@ export function startSync() {
   const api = client();
   api.onEvent(handleEvent);
   api.onStatus((status, { info, reconnected }) => {
-    const drafts = info && !get().app ? restoreDrafts(info.remoteClient) : undefined;
+    const drafts = info && !get().app ? restoreLocalDrafts() : undefined;
     set({ connection: status, ...(info ? { app: info } : {}), ...(drafts ? { drafts } : {}) });
     if (status === "closed") {
       authApi()
         .session()
         .then((session) => {
           if (session !== null) return;
-          if (get().app?.remoteClient) {
-            draftStorageKey = null;
-            draftStorageLocal = false;
-            sendAttempts.clear();
-            set({ authLost: true, drafts: {}, unconfirmedDrafts: {}, draftNotices: {}, sideDrafts: {} });
-          } else {
             set({ authLost: true });
-          }
         })
         .catch(() => undefined);
     }
     if (status !== "open") return;
     reportPresence();
-    if (info?.remoteClient) void syncPush(resolvedLanguage(usePrefs.getState().language)).catch(() => undefined);
     lastBadgeKey = null;
     syncBadge();
     void syncLists()
@@ -1144,20 +1098,6 @@ export function startSync() {
     if (info?.indexError && !indexErrorShown) {
       indexErrorShown = true;
       toast.error(translate(resolvedLanguage(usePrefs.getState().language), "storage.indexUnavailable"));
-    }
-    if (info && !info.remoteClient && !updateCheckDone && !updateCheckTimer) {
-      updateCheckTimer = setTimeout(() => {
-        updateCheckTimer = null;
-        if (get().connection !== "open" || get().app?.remoteClient) return;
-        void actions.checkUpdate(true).then((result) => {
-          if (!result) return;
-          updateCheckDone = true;
-          if (result.available && result.latestVersion) {
-            const lang = resolvedLanguage(usePrefs.getState().language);
-            toast.info(translate(lang, "update.availableToast", { version: `v${result.latestVersion}` }));
-          }
-        });
-      }, 4500);
     }
     if (!reconnected) return;
     // Resubscribe the visible thread first. Leave its loaded pages on screen
@@ -1208,14 +1148,6 @@ export function startSync() {
     const data = event.data as { type?: unknown; threadId?: unknown } | null;
     if (data?.type === "verre:open-thread" && typeof data.threadId === "string") {
       actions.navigate({ view: "thread", threadId: data.threadId });
-    }
-  });
-  let language = usePrefs.getState().language;
-  usePrefs.subscribe((state) => {
-    if (state.language === language) return;
-    language = state.language;
-    if (get().app?.remoteClient && get().connection === "open") {
-      void syncPush(resolvedLanguage(language)).catch(() => undefined);
     }
   });
 }
@@ -1318,7 +1250,6 @@ function activeThreads() {
 const opening = new Map<string, Promise<void>>();
 const refs = new Map<string, number>();
 const sendAttempts = new Map<string, SendAttempt>();
-let draftStorageKey: string | null = null;
 let draftStorageLocal = false;
 
 const LOCAL_DRAFTS_KEY = "verre:drafts";
@@ -1342,33 +1273,8 @@ function pendingDraftKey(key: string, pending: StoredDraft["pending"]) {
   }
 }
 
-function restoreDrafts(remote: boolean) {
-  draftStorageLocal = !remote;
-  draftStorageKey = remote ? pairedDraftStorageKey(getSession()) : null;
-  if (!remote) return restoreLocalDrafts();
-  if (!draftStorageKey) return undefined;
-  const drafts = new Map(Object.entries(get().drafts));
-  try {
-    const stored = JSON.parse(sessionStorage.getItem(draftStorageKey) ?? "{}") as Record<string, StoredDraft>;
-    for (const [storedKey, draft] of Object.entries(stored)) {
-      const key = pendingDraftKey(storedKey, draft?.pending);
-      if (!draft || typeof draft.text !== "string" || !draft.text || drafts.has(key)) continue;
-      const mentioned = Array.isArray(draft.mentioned)
-        ? draft.mentioned.filter((path) => typeof path === "string")
-        : [];
-      drafts.set(key, { text: draft.text, mentioned, attachments: [] });
-      if (typeof draft.images === "number" && draft.images > 0) setDraftNotice(key, "imagesLost");
-      if (typeof draft.pending?.id === "string" && typeof draft.pending.target === "string") {
-        sendAttempts.set(key, { ...draft.pending, restored: true });
-      }
-    }
-  } catch {
-    return undefined;
-  }
-  return Object.fromEntries(drafts);
-}
-
 function restoreLocalDrafts() {
+  draftStorageLocal = true;
   const drafts = new Map(Object.entries(get().drafts));
   try {
     const stored = recovery?.drafts ?? JSON.parse(localStorage.getItem(LOCAL_DRAFTS_KEY) ?? "{}") as Record<string, StoredDraft>;
@@ -1405,22 +1311,6 @@ const storedDraft = (key: string, draft: Draft): StoredDraft => ({
 });
 
 function persistDrafts(changedKey: string, movedFrom?: string, removed?: ReadonlySet<string>) {
-  if (draftStorageKey) {
-    const stored = Object.entries(get().drafts).filter(([, draft]) => draft.text).map(([key, draft]) => [key, storedDraft(key, draft)]);
-    try {
-      if (stored.length) sessionStorage.setItem(draftStorageKey, JSON.stringify(Object.fromEntries(stored)));
-      else sessionStorage.removeItem(draftStorageKey);
-      keptDraftNotice(changedKey, true);
-    } catch {
-      keptDraftNotice(changedKey, false);
-      try {
-        sessionStorage.removeItem(draftStorageKey);
-      } catch {
-        return;
-      }
-    }
-    return;
-  }
   if (!draftStorageLocal) return;
   const merged = new Map<string, StoredDraft>();
   try {
@@ -2392,91 +2282,6 @@ export const actions = {
       set({ unconfirmedDrafts });
     }
   },
-
-  async refreshVoice() {
-    try {
-      const voice = await client().request("voice.status", {});
-      set({ voice });
-      return voice;
-    } catch {
-      return null;
-    }
-  },
-
-  /** Downloads a local voice model (the active one when `modelId` is omitted). A model
-   * downloaded on purpose becomes the active one. */
-  async installVoice(modelId?: string): Promise<boolean> {
-    set({ voiceProgress: { stage: "downloading_runtime", downloadedBytes: 0, totalBytes: 1, done: false, error: null } });
-    try {
-      const voice = await client().request("voice.install", modelId ? { modelId } : {});
-      set({ voice, voiceProgress: null });
-      if (modelId && modelId !== "cleanup-qwen3-4b" && voice.activeModelId !== modelId) {
-        await actions.useVoiceModel(modelId);
-      }
-      return true;
-    } catch (error) {
-      set({ voiceProgress: null });
-      toast.error(errorMessage(error));
-      void actions.refreshVoice();
-      return false;
-    }
-  },
-
-  async uninstallVoice(modelId?: string) {
-    try {
-      const voice = await client().request("voice.uninstall", modelId ? { modelId } : {});
-      set({ voice, voiceProgress: null });
-    } catch (error) {
-      toast.error(errorMessage(error));
-    }
-  },
-
-  async useVoiceModel(modelId: string): Promise<VoiceStatus | null> {
-    try {
-      const settings = await client().request("settings.update", { patch: { voice: { modelId } } as never });
-      set({ settings });
-      return await actions.refreshVoice();
-    } catch (error) {
-      toast.error(errorMessage(error));
-      return null;
-    }
-  },
-
-  async checkUpdate(silent = false): Promise<UpdateCheckResult | null> {
-    if (get().updateChecking) return get().updateCheck;
-    set({ updateChecking: true });
-    try {
-      const updateCheck = await client().request("app.checkUpdate", {});
-      set({ updateCheck, updateChecking: false });
-      return updateCheck;
-    } catch (error) {
-      set({ updateChecking: false });
-      if (!silent) toast.error(errorMessage(error));
-      return null;
-    }
-  },
-
-  dismissUpdateConfirm() {
-    set({ updateConfirm: null });
-  },
-
-  async installUpdate(force = false) {
-    if (get().updateInstalling) return;
-    set({ updateInstalling: true, updateProgress: null, updateConfirm: null });
-    try {
-      const result = await client().request("app.installUpdate", force ? { force } : {});
-      if (!result.restarting) {
-        set({ updateInstalling: false });
-      }
-    } catch (error) {
-      if (!force && error instanceof RpcFailure && error.code === "background_work") {
-        set({ updateInstalling: false, updateConfirm: error.message });
-      } else {
-        set({ updateInstalling: false });
-        toast.error(errorMessage(error));
-      }
-    }
-  },
 };
 
 /** Keys of the projects the user hid. Hiding covers threads whose folder is the project itself,
@@ -2494,10 +2299,10 @@ export function useHiddenFilter() {
 }
 
 export function useCanManageHost() {
-  return useStore((s) => !!s.app && (!s.app.remoteClient || s.app.manageHost));
+  return useStore((s) => !!s.app);
 }
 
 /** The desktop's own window, not a paired phone: only it may open folders, editors and terminals. */
 export function useIsLocalDesktop() {
-  return useStore((s) => s.app !== null && !s.app.remoteClient);
+  return useStore((s) => s.app !== null);
 }

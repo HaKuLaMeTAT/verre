@@ -184,16 +184,6 @@ impl Sessions {
             state.summary.agent_id == agent_id && state.session.is_some()
         })
     }
-
-    pub(crate) fn has_active_work(&self) -> bool {
-        self.snapshot().into_iter().any(|thread| {
-            let busy = matches!(
-                thread.state.lock().unwrap().summary.status,
-                ThreadStatus::Running | ThreadStatus::AwaitingInput
-            );
-            busy || thread.background_processes() > 0
-        })
-    }
 }
 
 impl Core {
@@ -1107,7 +1097,6 @@ impl Thread {
                 core.publish(ServerEvent::ThreadCompleted {
                     thread: core.overlay(state.summary.clone()),
                 });
-                core.push_thread(&state.summary, crate::push::PushKind::Finished);
                 let initial = state.vouch_confirmed(generation);
                 drop(state);
                 self.turn_confirmed(&core, generation, initial);

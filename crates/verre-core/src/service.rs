@@ -21,8 +21,6 @@ use crate::{
     registry::Registry,
     sessions::Sessions,
     storage::{Filter, Index, SearchScope},
-    updater::{GithubReleasesUpdater, UpdateDriver},
-    voice::VoiceManager,
     workspace,
 };
 
@@ -58,16 +56,13 @@ pub struct Core {
     /// Bumped when the user asks for fresh history; watchers then also ask the agents themselves.
     pub(crate) history_epoch: AtomicU64,
     pub(crate) presence: crate::presence::Presence,
-    pub(crate) push: crate::push::PushState,
     pub(crate) project_refresh_requested: AtomicBool,
     shutting_down: AtomicBool,
-    voice: VoiceManager,
     storage_change: Mutex<()>,
     pub(crate) idle_options: std::sync::Mutex<crate::sessions::IdleOptionReads>,
     agent_config_epochs: std::sync::Mutex<HashMap<String, u64>>,
     /// When cached options were last checked against their agent, by `option_key`.
     options_checked: std::sync::Mutex<HashMap<String, std::time::Instant>>,
-    updater: RwLock<Arc<dyn UpdateDriver>>,
     pub home: Home,
 }
 
@@ -104,16 +99,6 @@ impl Core {
             Ok(_) => {}
             Err(error) => home.log(&format!("Could not read Verre session origins: {error}")),
         }
-        if let Err(error) = crate::locations::settle_voice_move(&home) {
-            home.log(&format!(
-                "Could not settle the last voice folder move: {error}"
-            ));
-        }
-        if let Ok(voice_root) = home.voice_root() {
-            if voice_root.is_dir() {
-                crate::voice::cleanup_stale_temp(&voice_root, Some(Duration::from_secs(1800)));
-            }
-        }
         let external_rate_limits = rate_limits::load(home.root()).unwrap_or_default();
         Arc::new(Self {
             home,
@@ -140,15 +125,12 @@ impl Core {
             history_requested: Notify::new(),
             history_epoch: AtomicU64::new(0),
             presence: crate::presence::Presence::default(),
-            push: crate::push::PushState::default(),
             project_refresh_requested: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
-            voice: VoiceManager::default(),
             storage_change: Mutex::new(()),
             idle_options: Default::default(),
             agent_config_epochs: Default::default(),
             options_checked: Default::default(),
-            updater: RwLock::new(Arc::new(GithubReleasesUpdater)),
         })
     }
 
@@ -573,7 +555,6 @@ impl Core {
             self.registry()
                 .release_idle(|id| self.sessions.has_live(id), idle)
                 .await;
-            self.voice.evict_idle(Duration::from_secs(120)).await;
             self.log_native_drift();
             if last_check.elapsed() >= Duration::from_secs(60) {
                 last_check = std::time::Instant::now();
@@ -588,20 +569,19 @@ impl Core {
         }
     }
 
-    pub async fn prepare_for_update(&self) {
+    async fn stop_sessions(&self) {
         let mut tasks = tokio::task::JoinSet::new();
         for thread in self.sessions.snapshot() {
             tasks.spawn(async move { thread.shutdown().await });
         }
         while tasks.join_next().await.is_some() {}
-        self.voice.unload().await;
         self.registry().shutdown().await;
         self.log_native_drift();
     }
 
     pub async fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
-        self.prepare_for_update().await;
+        self.stop_sessions().await;
     }
 
     pub(crate) fn log_native_drift(&self) {
@@ -638,7 +618,7 @@ impl Core {
                 .collect(),
             manage_host: !remote_client,
             builtin_agent_ids: {
-                let ids = ["claude", "codex"].into_iter();
+                let ids = ["codex"].into_iter();
                 #[cfg(feature = "acp")]
                 let ids = ids.chain(crate::registry::ACP_BUILTINS.iter().map(|preset| preset.id));
                 ids.map(str::to_owned).collect()
@@ -1454,27 +1434,19 @@ impl Core {
     }
 
     pub(crate) async fn update_settings(&self, params: SettingsUpdateParams) -> Result<Settings> {
-        let agents_changed =
-            params.patch.get("agents").is_some() || params.patch.get("customAcpAgents").is_some();
+        let agents_changed = params.patch.get("agents").is_some();
         let refresh = self.detection_refresh.lock().await;
-        let (updated, (voice_changed, replacement, reconfigured)) =
+        let (updated, (replacement, reconfigured)) =
             self.home
                 .update_settings(params.patch, |previous, current| {
-                    crate::voice::validate_settings(&previous.voice, &current.voice)?;
-                    let voice_changed =
-                        crate::voice::engine_changed(&previous.voice, &current.voice);
                     let replacement = agents_changed
                         .then(|| self.registry().reconfigure(previous, current))
                         .transpose()?;
                     Ok((
-                        voice_changed,
                         replacement,
                         reconfigured_agents(previous, current),
                     ))
                 })?;
-        if voice_changed {
-            self.voice.unload().await;
-        }
         if let Some((next, retired)) = replacement {
             let prior_agents = self.detection.read().unwrap().agents.clone();
             retired.retire();
@@ -1584,7 +1556,6 @@ impl Core {
         self.publish(ServerEvent::ThreadsUpserted {
             threads: vec![overlaid],
         });
-        self.push_thread_changed(&thread);
     }
 
     // Index readers retain the slot, not the lock, while parsing. Its generation
@@ -2053,117 +2024,6 @@ impl Core {
         }
     }
 
-    pub(crate) fn voice_status(&self) -> Result<VoiceStatus> {
-        let root = self.home.voice_root()?;
-        let settings = self.home.settings();
-        Ok(self.voice.status(&root, &settings.voice))
-    }
-
-    pub(crate) async fn voice_install(
-        self: &Arc<Self>,
-        params: VoiceModelParams,
-    ) -> Result<VoiceStatus> {
-        let settings = self.home.settings();
-        let core = Arc::clone(self);
-        let publisher = Arc::clone(self);
-        self.voice
-            .install(
-                move || core.home.voice_root(),
-                &settings.voice,
-                params.model_id.as_deref(),
-                move |event| publisher.publish(event),
-            )
-            .await
-    }
-
-    pub(crate) async fn voice_uninstall(&self, params: VoiceModelParams) -> Result<VoiceStatus> {
-        let settings = self.home.settings();
-        self.voice
-            .uninstall(
-                || self.home.voice_root(),
-                &settings.voice,
-                params.model_id.as_deref(),
-            )
-            .await
-    }
-
-    pub(crate) async fn voice_transcribe(
-        &self,
-        params: VoiceTranscribeParams,
-    ) -> Result<VoiceTranscribeResult> {
-        let settings = self.home.settings();
-        let level = crate::voice::audio_level(&params.audio_base64);
-        let engine = crate::voice::engine_name(&settings.voice);
-        let result = self
-            .voice
-            .transcribe(|| self.home.voice_root(), &settings.voice, params)
-            .await;
-        let audio = level.map_or_else(
-            || "unreadable audio".to_owned(),
-            |(ms, peak)| format!("{:.1} s audio, peak {peak:.2}", ms as f64 / 1000.0),
-        );
-        self.home.log(&match &result {
-            Ok(result) => format!(
-                "voice: {audio}, {engine}, {} ms, {} chars",
-                result.duration_ms,
-                result.text.chars().count()
-            ),
-            Err(error) => format!("voice: {audio}, {engine}, failed ({:?})", error.code),
-        });
-        result
-    }
-
-    pub(crate) async fn voice_cleanup(
-        &self,
-        params: VoiceCleanupParams,
-    ) -> Result<VoiceCleanupResult> {
-        let started = std::time::Instant::now();
-        let settings = self.home.settings();
-        let in_chars = params.text.chars().count();
-        let mode = params
-            .mode
-            .as_deref()
-            .or(settings.voice.cleanup_mode.as_deref())
-            .unwrap_or("auto")
-            .to_owned();
-        let provider = settings
-            .voice
-            .cleanup_provider
-            .as_deref()
-            .unwrap_or(if settings.voice.cleanup_url.is_some() {
-                "endpoint"
-            } else {
-                "local"
-            })
-            .to_owned();
-        let result = self
-            .voice
-            .cleanup(|| self.home.voice_root(), &settings.voice, params)
-            .await;
-        let elapsed_ms = started.elapsed().as_millis();
-        self.home.log(&match &result {
-            Ok(out) => format!(
-                "voice cleanup: {provider} {mode}, {elapsed_ms} ms, {in_chars} -> {} chars, changed={}, fallback={}",
-                out.text.chars().count(),
-                out.changed,
-                out.fallback_reason.as_deref().unwrap_or("none")
-            ),
-            Err(error) => format!(
-                "voice cleanup: {provider} {mode}, {elapsed_ms} ms, failed ({:?})",
-                error.code
-            ),
-        });
-        result
-    }
-
-    pub fn voice_warmup(&self, params: VoiceWarmupParams) {
-        if let Ok(root) = self.home.voice_root() {
-            let settings = self.home.settings();
-            self.voice
-                .warmup(root, settings.voice, params.context_terms);
-        }
-    }
-
     pub(crate) async fn storage_status(self: &Arc<Self>) -> Result<StorageStatus> {
         let core = Arc::clone(self);
         tokio::task::spawn_blocking(move || crate::locations::status(&core.home))
@@ -2198,9 +2058,7 @@ impl Core {
         .await;
     }
 
-    /// Changes where quick chats or voice models are kept. Voice models move with the folder;
-    /// quick chats already started stay where they are, because each agent resumes a session in
-    /// the folder it started in.
+    /// Only new quick chats use the changed directory.
     pub(crate) async fn set_storage(
         self: &Arc<Self>,
         params: StorageSetParams,
@@ -2208,62 +2066,12 @@ impl Core {
         let _change = self.storage_change.lock().await;
         let dir = crate::locations::chosen(&self.home, params.kind, params.path.as_deref())?;
 
-        match params.kind {
-            StorageKind::QuickChats => self.home.set_quick_chat_dir(dir)?,
-            StorageKind::Voice => {
-                let from = self.home.voice_root()?;
-                let to = dir
-                    .clone()
-                    .unwrap_or_else(|| self.home.default_dir("voice"));
-                if from != to {
-                    let core = Arc::clone(self);
-                    let publisher = Arc::clone(self);
-                    self.voice
-                        .relocate(
-                            move |progress| {
-                                crate::locations::move_voice(&core.home, &from, &to, progress)
-                            },
-                            move |event| publisher.publish(event),
-                        )
-                        .await?;
-                }
-            }
-        }
+        self.home.set_quick_chat_dir(dir)?;
         let status = self.storage_status().await?;
         self.publish(ServerEvent::StorageUpdated {
             status: status.clone(),
         });
         Ok(status)
-    }
-
-    pub fn set_updater(&self, driver: Arc<dyn UpdateDriver>) {
-        *self.updater.write().unwrap() = driver;
-    }
-
-    pub(crate) async fn check_update(&self, remote_client: bool) -> Result<UpdateCheckResult> {
-        let driver = self.updater.read().unwrap().clone();
-        let mut result = driver.check().await?;
-        if remote_client {
-            result.can_auto_install = false;
-        }
-        Ok(result)
-    }
-
-    pub(crate) async fn install_update(
-        self: &Arc<Self>,
-        params: UpdateInstallParams,
-    ) -> Result<UpdateInstallResult> {
-        if !params.force.unwrap_or(false) && self.sessions.has_active_work() {
-            return Err(AgentError::new(
-                ErrorCode::BackgroundWork,
-                "Active sessions or background processes are still running",
-            ));
-        }
-        let driver = self.updater.read().unwrap().clone();
-        let core = Arc::clone(self);
-        driver
-            .install(Arc::new(move |event| core.publish(event)))
-            .await
     }
 }
 
@@ -2356,32 +2164,15 @@ fn option_key_agent(key: &str) -> Option<String> {
     parts.first()?.as_str().map(str::to_owned)
 }
 
-/// Agents whose launch settings differ between the two, built in or custom.
+/// Agents whose launch settings changed.
 fn reconfigured_agents(previous: &Settings, current: &Settings) -> BTreeSet<String> {
-    let mut changed: BTreeSet<String> = previous
+    previous
         .agents
         .keys()
         .chain(current.agents.keys())
         .filter(|id| previous.agents.get(*id) != current.agents.get(*id))
         .cloned()
-        .collect();
-    let custom = |settings: &Settings, id: &str| {
-        settings
-            .custom_acp_agents
-            .iter()
-            .find(|agent| agent.id == id)
-            .cloned()
-    };
-    for agent in previous
-        .custom_acp_agents
-        .iter()
-        .chain(&current.custom_acp_agents)
-    {
-        if custom(previous, &agent.id) != custom(current, &agent.id) {
-            changed.insert(agent.id.clone());
-        }
-    }
-    changed
+        .collect()
 }
 
 fn option_key(
@@ -2648,7 +2439,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn chosen_storage_folders_hold_new_quick_chats_and_the_voice_models() {
+    async fn chosen_storage_folders_hold_new_quick_chats() {
         let root = tempfile::tempdir().unwrap();
         let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
         let core = Core::new(home, Registry::default());
@@ -2673,27 +2464,6 @@ mod tests {
         assert_eq!(core.option_cache_cwd(Some(&chat)), Some(chats.clone()));
         assert_eq!(core.option_cache_cwd(Some(&earlier)), Some(chats.clone()));
 
-        let default_voice = core.home.voice_root().unwrap();
-        let model = Path::new("models").join("sense-voice").join("model.onnx");
-        std::fs::create_dir_all(default_voice.join(&model).parent().unwrap()).unwrap();
-        std::fs::write(default_voice.join(&model), b"weights").unwrap();
-        let voice = root.path().join("Voice models");
-        std::fs::create_dir(&voice).unwrap();
-        assert!(set(StorageKind::Voice, Some(&chats)).await.is_err());
-        let status = set(StorageKind::Voice, Some(&voice)).await.unwrap();
-        assert!(status.voice.custom);
-        assert_eq!(status.voice.bytes, 7);
-        assert_eq!(core.home.voice_root().unwrap(), files::normalize(&voice));
-        assert!(!default_voice.exists());
-        assert_eq!(std::fs::read(voice.join(&model)).unwrap(), b"weights");
-
-        let status = set(StorageKind::Voice, None).await.unwrap();
-        assert!(!status.voice.custom);
-        assert_eq!(
-            std::fs::read(default_voice.join(&model)).unwrap(),
-            b"weights"
-        );
-        assert!(!voice.exists());
         set(StorageKind::QuickChats, None).await.unwrap();
         assert_eq!(
             core.app_info(false).quick_chat_dirs,
@@ -2886,30 +2656,27 @@ mod tests {
                 .path()
                 .join(if cfg!(windows) { "late.exe" } else { "late" });
             let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
-            let mut agents: serde_json::Map<_, _> = ["claude", "codex"]
+            let mut agents: serde_json::Map<_, _> = ["codex"]
                 .into_iter()
                 .chain(crate::registry::ACP_BUILTINS.iter().map(|preset| preset.id))
                 .map(|id| (id.to_owned(), json!({"enabled": false})))
                 .collect();
-            agents.insert("late".into(), json!({"enabled": true}));
-            let late = json!({
-                "id": "late", "name": "Late", "command": binary, "args": [], "env": {}
-            });
+            agents.insert("pi".into(), json!({"enabled": true, "binaryPath": binary}));
             home.update_settings(
-                json!({"agents": agents, "customAcpAgents": [late]}),
+                json!({"agents": agents}),
                 |_, _| Ok(()),
             )
             .unwrap();
             let mut at_startup = home.settings();
             if !known_path {
-                at_startup.custom_acp_agents[0].command = "verre-test-missing-agent".into();
+                at_startup.agents.get_mut("pi").unwrap().binary_path = Some("verre-test-missing-agent".into());
             }
             let core = Core::new(home, Registry::from_settings(&at_startup).unwrap());
             let late =
-                |agents: Vec<AgentInfo>| agents.into_iter().find(|a| a.id == "late").unwrap();
+                |agents: Vec<AgentInfo>| agents.into_iter().find(|a| a.id == "pi").unwrap();
             assert!(!late(core.agents(false).await).installed);
 
-            let _window = core.presence_join("local");
+            let _window = core.presence_join();
             let mut events = core.events.subscribe();
             core.refresh_binary_presence().await;
             assert!(events.try_recv().is_err());
@@ -2926,7 +2693,7 @@ mod tests {
                 core.refresh_binary_presence().await;
                 assert!(matches!(
                     &*events.try_recv().unwrap(),
-                    ServerEvent::AgentChanged { agent } if agent.id == "late" && agent.installed
+                    ServerEvent::AgentChanged { agent } if agent.id == "pi" && agent.installed
                 ));
             }
             let found = late(core.agents(false).await);
@@ -3429,63 +3196,5 @@ mod tests {
         assert!(!found.contains(&hit("top", false)), "{found:?}");
         assert!(found.contains(&hit("nested", false)), "{found:?}");
         assert!(search(true, false).contains(&hit("top", false)));
-    }
-
-    struct StubUpdater;
-
-    impl UpdateDriver for StubUpdater {
-        fn check(&self) -> crate::updater::UpdateFuture<'_, UpdateCheckResult> {
-            Box::pin(async {
-                Ok(UpdateCheckResult {
-                    current_version: "0.3.0".into(),
-                    latest_version: Some("0.3.1".into()),
-                    available: true,
-                    can_auto_install: true,
-                    release_url: None,
-                    notes: None,
-                    published_at: None,
-                })
-            })
-        }
-
-        fn install(
-            &self,
-            _publish: Arc<dyn Fn(ServerEvent) + Send + Sync>,
-        ) -> crate::updater::UpdateFuture<'_, UpdateInstallResult> {
-            Box::pin(async {
-                Ok(UpdateInstallResult {
-                    restarting: true,
-                    opened_external: false,
-                })
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn install_update_blocks_active_work_unless_forced() {
-        let root = tempfile::tempdir().unwrap();
-        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
-        let core = Core::new(home, Registry::default());
-        core.set_updater(Arc::new(StubUpdater));
-
-        let idle_res = core
-            .install_update(UpdateInstallParams::default())
-            .await
-            .unwrap();
-        assert!(idle_res.restarting);
-
-        core.sessions
-            .insert_test_status(&core, "t-run", ThreadStatus::Running);
-        let blocked = core
-            .install_update(UpdateInstallParams::default())
-            .await
-            .unwrap_err();
-        assert_eq!(blocked.code, ErrorCode::BackgroundWork);
-
-        let forced = core
-            .install_update(UpdateInstallParams { force: Some(true) })
-            .await
-            .unwrap();
-        assert!(forced.restarting);
     }
 }

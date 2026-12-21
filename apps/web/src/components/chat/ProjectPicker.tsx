@@ -5,7 +5,6 @@ import type { Project } from "~/api/types";
 import { useT } from "~/i18n";
 import { basename, samePath, tildePath } from "~/lib/format";
 import { cn } from "~/lib/utils";
-import { useCanManageHost } from "~/state/store";
 import { ProjectMonogram } from "../ProjectMonogram";
 import { composerControlClass } from "./OptionPicker";
 
@@ -48,7 +47,6 @@ export function ProjectPicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [openedAt, setOpenedAt] = useState(() => Date.now());
-  const remoteClient = !useCanManageHost();
 
   const current = useMemo(() => {
     if (!value) return undefined;
@@ -224,7 +222,6 @@ export function ProjectPicker({
             <div className="shrink-0 border-t border-border/70 p-1">
               <button
                 type="button"
-                disabled={remoteClient}
                 onClick={() => {
                   setOpen(false);
                   onAddFolder();
@@ -234,7 +231,6 @@ export function ProjectPicker({
                 <FolderPlusIcon className="size-4 shrink-0 text-muted-foreground" />
                 <span className="flex min-w-0 flex-col">
                   <span>{t("composer.addFolder")}</span>
-                  {remoteClient ? <span className="text-xs text-muted-foreground">{t("remote.addFolderLocal")}</span> : null}
                 </span>
               </button>
             </div>

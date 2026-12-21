@@ -1,12 +1,12 @@
 use std::{
     collections::HashMap,
     future::Future,
-    io::{self, Write},
+    io,
     net::{Ipv4Addr, SocketAddr},
     path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc,
     },
     time::{Duration, Instant},
 };
@@ -37,9 +37,7 @@ use verre_proto::rpc::{ErrorCode, HelloParams, RpcRequest, RpcResponse};
 use crate::{internal, Core};
 
 mod auth;
-mod lan;
 mod rpc;
-mod tailscale;
 
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
@@ -47,8 +45,6 @@ const PLACEHOLDER: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-
     <title>Verre</title><h1>Verre</h1><p>The web UI has not been built yet.</p></html>";
 const DEFAULT_PORT: u16 = 47600;
 const HEARTBEAT_TIMEOUT_CLOSE_CODE: u16 = 4000;
-const WS_COMPRESS_MIN_BYTES: usize = 4 * 1024;
-const WS_COMPRESS_BLOCKING_BYTES: usize = 64 * 1024;
 const WS_SEND_TIMEOUT_BASE_SECS: u64 = 15;
 const WS_SEND_TIMEOUT_MAX_SECS: u64 = 90;
 const WS_SEND_BYTES_PER_EXTRA_SEC: usize = 64 * 1024;
@@ -67,24 +63,11 @@ pub struct Server {
 
 struct HttpState {
     core: Arc<Core>,
-    auth: auth::Auth,
     address: SocketAddr,
     web_dir: Option<PathBuf>,
     stopping: watch::Receiver<bool>,
     starts: rpc::StartReceipts,
     pdf_streams: Arc<Semaphore>,
-    /// The app as served on the LAN listener while serving. It holds this state, so it is
-    /// taken out at shutdown to break the cycle.
-    lan_router: Mutex<Option<Router>>,
-}
-
-#[derive(Clone)]
-enum RequestHost {
-    Local,
-    /// Through Tailscale Serve or the user's reverse proxy, which reach Verre over loopback.
-    Remote(Authority),
-    /// Straight from the local network over plain HTTP.
-    Lan(Authority),
 }
 
 impl Server {
@@ -98,13 +81,15 @@ impl Server {
         let (stop, stopping) = watch::channel(false);
         let state = Arc::new(HttpState {
             core,
-            auth: auth::Auth::new(),
             address,
-            web_dir: std::env::var_os("VERRE_WEB_DIR").map(PathBuf::from),
+            web_dir: if cfg!(debug_assertions) {
+                std::env::var_os("VERRE_WEB_DIR").map(PathBuf::from)
+            } else {
+                None
+            },
             stopping,
             starts: rpc::StartReceipts::default(),
             pdf_streams: Arc::new(Semaphore::new(MAX_CONCURRENT_PDF_STREAMS)),
-            lan_router: Mutex::new(None),
         });
         Ok(Self {
             listener,
@@ -125,40 +110,23 @@ impl Server {
         )
     }
 
-    pub fn enable_remote_proxy(&mut self, origin: &str) -> Result<()> {
-        self.state.auth.enable_remote_proxy(origin)
-    }
-
     pub async fn serve(
         self,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> io::Result<()> {
         let core = self.state.core.clone();
-        let state = self.state.clone();
         let app = Router::new()
             .route("/api/health", get(health))
             .route("/api/auth/local", post(auth::local))
-            .route("/api/auth/pair", post(auth::pair))
             .route("/api/auth/session", get(auth::session))
             .route("/api/workspace/file", get(workspace_file))
             .route("/api/ws", get(upgrade))
             .fallback(static_ui)
-            .layer(middleware::from_fn_with_state(state.clone(), check_origin))
+            .layer(middleware::from_fn(check_origin))
             .with_state(self.state);
-        *state.lan_router.lock().unwrap() =
-            Some(app.clone().layer(axum::Extension(lan::LanListener)));
         let history = tokio::spawn(core.clone().history_worker());
         let sessions = tokio::spawn(core.clone().session_worker());
         let rate_limits = tokio::spawn(core.clone().rate_limits_worker());
-        let push = tokio::spawn(core.clone().push_worker());
-        let serve_watch = tokio::spawn({
-            let state = state.clone();
-            async move { state.auth.watch_serve(&state).await }
-        });
-        let resume = tokio::spawn({
-            let state = state.clone();
-            async move { state.auth.resume(&state).await }
-        });
         let result = axum::serve(
             self.listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -168,20 +136,12 @@ impl Server {
             self.stop.send_replace(true);
         })
         .await;
-        resume.abort();
-        let _ = resume.await;
-        serve_watch.abort();
-        let _ = serve_watch.await;
-        state.lan_router.lock().unwrap().take();
-        state.auth.stop().await;
         history.abort();
         sessions.abort();
         rate_limits.abort();
-        push.abort();
         let _ = history.await;
         let _ = sessions.await;
         let _ = rate_limits.await;
-        let _ = push.await;
         if tokio::time::timeout(Duration::from_secs(5), core.shutdown())
             .await
             .is_err()
@@ -220,42 +180,25 @@ async fn health() -> Json<serde_json::Value> {
 }
 
 async fn check_origin(
-    State(state): State<Arc<HttpState>>,
-    mut request: Request,
+    request: Request,
     next: Next,
 ) -> Response {
-    let lan = request.extensions().get::<lan::LanListener>().is_some();
     let headers = request.headers();
     let Some(host) = authority(headers) else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    let kind = if lan {
-        if !state.auth.allows(&host, true) {
-            return StatusCode::FORBIDDEN.into_response();
-        }
-        RequestHost::Lan(host.clone())
-    } else if matches!(
-        host.host().to_ascii_lowercase().as_str(),
-        "localhost" | "127.0.0.1" | "[::1]"
-    ) {
-        RequestHost::Local
-    } else if state.auth.allows(&host, false) {
-        RequestHost::Remote(host.clone())
-    } else {
+    if !matches!(host.host().to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1" | "[::1]")
+        || ["forwarded", "x-forwarded-for", "x-forwarded-host"].iter().any(|key| headers.contains_key(*key))
+    {
         return StatusCode::FORBIDDEN.into_response();
-    };
+    }
     if let Some(origin) = headers.get(header::ORIGIN) {
         let same_origin = origin
             .to_str()
             .ok()
             .and_then(|value| value.parse::<Uri>().ok())
             .is_some_and(|origin| {
-                matches!(
-                    (&kind, origin.scheme_str()),
-                    (RequestHost::Local, Some("http" | "https"))
-                        | (RequestHost::Remote(_), Some("https"))
-                        | (RequestHost::Lan(_), Some("http"))
-                ) && origin
+                matches!(origin.scheme_str(), Some("http" | "https")) && origin
                     .path_and_query()
                     .is_none_or(|path| path.as_str() == "/")
                     && origin
@@ -266,7 +209,6 @@ async fn check_origin(
             return StatusCode::FORBIDDEN.into_response();
         }
     }
-    request.extensions_mut().insert(kind);
     next.run(request).await
 }
 
@@ -280,18 +222,16 @@ fn authority(headers: &HeaderMap) -> Option<Authority> {
 
 async fn upgrade(
     State(state): State<Arc<HttpState>>,
-    axum::Extension(host): axum::Extension<RequestHost>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     upgrade
         .max_message_size(32 * 1024 * 1024)
-        .on_upgrade(move |socket| websocket(socket, state, host))
+        .on_upgrade(move |socket| websocket(socket, state))
 }
 
 async fn handshake(
     socket: &mut WebSocket,
     state: &HttpState,
-    host: RequestHost,
     connection: &mut rpc::Connection,
 ) -> Option<(auth::Client, Option<u64>)> {
     loop {
@@ -304,13 +244,9 @@ async fn handshake(
         let client = (request.method == "app.hello")
             .then(|| serde_json::from_value::<HelloParams>(request.params.clone()).ok())
             .flatten()
-            .and_then(|params| state.auth.client(state, params.session.as_deref()?, &host));
+            .and_then(|params| auth::Client::authenticate(state, params.session.as_deref()?));
         let response = if let Some(client) = &client {
-            let response = rpc::dispatch(state, client, connection, request).await;
-            if connection.hello {
-                client.record_connection(state);
-            }
-            response
+            rpc::dispatch(state, client, connection, request).await
         } else {
             RpcResponse {
                 id: request.id,
@@ -337,7 +273,6 @@ async fn handshake(
 enum Outgoing {
     Frame(String),
     Resync,
-    CloseAfter(String),
 }
 
 fn is_recoverable_by_resync(event: &verre_proto::rpc::ServerEvent) -> bool {
@@ -371,8 +306,6 @@ fn is_priority_method(method: &str) -> bool {
             | "threads.active"
             | "agents.list"
             | "settings.get"
-            | "voice.status"
-            | "remote.revokeDevice"
     )
 }
 
@@ -385,35 +318,8 @@ fn ws_send_timeout(payload_bytes: usize) -> Duration {
     )
 }
 
-fn gzip_frame(json: String) -> Message {
-    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-    if encoder.write_all(json.as_bytes()).is_ok() {
-        if let Ok(compressed) = encoder.finish() {
-            if compressed.len().saturating_add(64) < json.len() {
-                return Message::Binary(compressed.into());
-            }
-        }
-    }
-    Message::Text(json.into())
-}
-
-async fn encode_ws_frame(json: String, gzip: bool) -> Option<Message> {
-    if gzip && json.len() >= WS_COMPRESS_MIN_BYTES {
-        if json.len() >= WS_COMPRESS_BLOCKING_BYTES {
-            tokio::task::spawn_blocking(move || gzip_frame(json))
-                .await
-                .ok()
-        } else {
-            Some(gzip_frame(json))
-        }
-    } else {
-        Some(Message::Text(json.into()))
-    }
-}
-
 struct WriterContext {
     resync_queued: Arc<AtomicBool>,
-    gzip: bool,
     transport: &'static str,
     core: Arc<Core>,
 }
@@ -447,28 +353,12 @@ async fn ws_writer(
             },
         };
         let frame = match item {
-            Outgoing::CloseAfter(json) => {
-                let Some(frame) = encode_ws_frame(json, ctx.gzip).await else {
-                    return;
-                };
-                let _ = tokio::time::timeout(Duration::from_secs(5), async {
-                    sink.send(frame).await?;
-                    sink.send(Message::Close(None)).await
-                })
-                .await;
-                return;
-            }
             Outgoing::Resync => {
                 // Clear before sending so any subsequent drop can schedule one follow-up resync.
                 ctx.resync_queued.store(false, Ordering::Release);
                 Message::Text(WS_RESYNC_FRAME.into())
             }
-            Outgoing::Frame(json) => {
-                let Some(frame) = encode_ws_frame(json, ctx.gzip).await else {
-                    return;
-                };
-                frame
-            }
+            Outgoing::Frame(json) => Message::Text(json.into()),
         };
         let bytes = match &frame {
             Message::Text(text) => text.len(),
@@ -495,7 +385,7 @@ async fn ws_writer(
     }
 }
 
-async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHost) {
+async fn websocket(mut socket: WebSocket, state: Arc<HttpState>) {
     const MAX_REQUESTS: usize = 32;
     let mut connection = rpc::Connection::default();
     let mut stopping = state.stopping.clone();
@@ -503,37 +393,31 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
         return;
     }
     let started = Instant::now();
-    let local = matches!(host, RequestHost::Local);
-    let timeout = Duration::from_secs(if local { 12 } else { 4 });
+    let timeout = Duration::from_secs(12);
     let (client, recovery) = tokio::select! {
         _ = stopping.changed() => return,
-        result = tokio::time::timeout(timeout, handshake(&mut socket, &state, host, &mut connection)) => {
+        result = tokio::time::timeout(timeout, handshake(&mut socket, &state, &mut connection)) => {
             match result {
                 Ok(Some(client)) => client,
                 other => {
-                    if local {
                         let reason = if other.is_err() { "timeout" } else { "closed before hello" };
                         state.core.home.log(&format!("local WebSocket handshake {reason} after {}ms", started.elapsed().as_millis()));
-                    }
                     return;
                 }
             }
         }
     };
-    if local && !client.remote() {
+    {
         let elapsed = started.elapsed().as_millis();
         let recovered = recovery.map(|ms| format!(", recovery {ms}ms to hello")).unwrap_or_default();
         state.core.home.log(&format!("local WebSocket handshake {elapsed}ms{recovered}"));
     }
     let mut events = state.core.events.subscribe();
-    let transport = if client.remote() { "remote" } else { "local" };
-    let presence = state.core.presence_join(client.device_key());
+    let transport = "local";
+    let presence = state.core.presence_join();
     connection.presence = Some(presence.id());
-    connection.remote = client.remote();
     let mut requests = tokio::task::JoinSet::new();
     let mut pending_opens = HashMap::new();
-    let invalidated = client.invalidated(&state, state.auth.changes());
-    tokio::pin!(invalidated);
     if *stopping.borrow() {
         return;
     }
@@ -549,24 +433,20 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
         writer_cancel_rx,
         WriterContext {
             resync_queued: resync_queued.clone(),
-            gzip: connection.gzip,
             transport,
             core: state.core.clone(),
         },
     ));
-    let mut graceful_close = false;
     let mut writer_done = false;
     let mut close_reason = "outbound queue closed";
     let mut close_code = None;
     let mut resync_pending = false;
     loop {
         let mut completed = None;
-        let mut self_revoked = false;
         let mut subscriptions_changed = false;
         let mut priority = false;
         let mut recoverable_broadcast = false;
         let message = tokio::select! {
-            _ = &mut invalidated => { close_reason = "session invalidated"; break; },
             _ = stopping.changed() => { close_reason = "shutdown"; break; },
             _ = &mut writer => {
                 close_reason = "writer stopped";
@@ -603,22 +483,19 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
                             close_reason = "session expired";
                             break;
                         }
-                        let self_revoke = request.method == "remote.revokeDevice"
-                            && request.params["deviceId"] == client.device_key();
                         let thread_id = request.params["threadId"].as_str().map(str::to_owned);
                         if request.method != "app.presence" {
                             state.core.heard_from(presence.id());
                         }
                         subscriptions_changed = request.method == "threads.close";
                         priority = is_priority_method(&request.method);
-                        if self_revoke || matches!(request.method.as_str(), "threads.close" | "prefs.set" | "app.presence") {
+                        if matches!(request.method.as_str(), "threads.close" | "prefs.set" | "app.presence") {
                             if request.method == "threads.close" {
                                 if let Some(id) = thread_id {
                                     pending_opens.remove(&id);
                                 }
                             }
                             let response = rpc::dispatch(&state, &client, &mut connection, request).await;
-                            self_revoked = self_revoke && response.error.is_none();
                             serde_json::to_string(&response)
                         } else if requests.len() >= MAX_REQUESTS {
                             priority = true;
@@ -683,11 +560,6 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
                         }
                         continue;
                     }
-                    Ok(event) if matches!(&*event, verre_proto::rpc::ServerEvent::RemoteUpdated { .. }) => {
-                        serde_json::to_string(&verre_proto::rpc::ServerEvent::RemoteUpdated {
-                            status: auth::status(&state, Some(&client)),
-                        })
-                    }
                     Ok(event) => {
                         recoverable_broadcast = is_recoverable_by_resync(&event);
                         serde_json::to_string(&*event)
@@ -704,18 +576,6 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
             }
         };
         let Ok(message) = message else { break };
-        if self_revoked {
-            let sent = tokio::select! {
-                _ = &mut writer => {
-                    writer_done = true;
-                    false
-                }
-                res = priority_tx.send(Outgoing::CloseAfter(message)) => res.is_ok(),
-            };
-            close_reason = "device revoked";
-            graceful_close = sent;
-            break;
-        }
         if recoverable_broadcast {
             if resync_queued.load(Ordering::Acquire) {
                 continue;
@@ -758,7 +618,6 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
         let mut failed = false;
         for item in outgoing {
             let queued = tokio::select! {
-                _ = &mut invalidated => false,
                 _ = stopping.changed() => false,
                 _ = &mut writer => {
                     writer_done = true;
@@ -775,21 +634,15 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
             break;
         }
     }
-    if local && !client.remote() || close_code == Some(HEARTBEAT_TIMEOUT_CLOSE_CODE) || close_reason == "receive failed" {
+    if close_code == Some(HEARTBEAT_TIMEOUT_CLOSE_CODE) || close_reason == "receive failed" {
         let code = close_code.map(|c| c.to_string()).unwrap_or_else(|| "none".into());
         state.core.home.log(&format!("{transport} WebSocket {close_reason}, code={code}, lifetime={}ms", started.elapsed().as_millis()));
     }
     drop(priority_tx);
     drop(normal_tx);
     if !writer_done {
-        let drained = graceful_close
-            && tokio::time::timeout(Duration::from_secs(6), &mut writer)
-                .await
-                .is_ok();
-        if !drained {
-            writer_cancel.send_replace(true);
-            let _ = writer.await;
-        }
+        writer_cancel.send_replace(true);
+        let _ = writer.await;
     }
 }
 
@@ -802,11 +655,10 @@ struct WorkspaceFileQuery {
 
 async fn workspace_file(
     State(state): State<Arc<HttpState>>,
-    axum::Extension(host): axum::Extension<RequestHost>,
     headers: HeaderMap,
     Query(query): Query<WorkspaceFileQuery>,
 ) -> Response {
-    let Some(client) = auth::bearer_client(&state, &host, &headers) else {
+    let Some(_) = auth::bearer_client(&state, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let Ok(permit) = Arc::clone(&state.pdf_streams).try_acquire_owned() else {
@@ -821,7 +673,7 @@ async fn workspace_file(
         path: query.path,
         workspace_only: None,
     };
-    match state.core.open_workspace_pdf(params, client.remote()).await {
+    match state.core.open_workspace_pdf(params, false).await {
         Ok((file, size, name)) => {
             let safe_name: String = name
                 .chars()
@@ -1036,190 +888,28 @@ mod port_tests {
         assert_eq!(ws_send_timeout(16 * 1024 * 1024), Duration::from_secs(90));
     }
 
-    #[test]
-    fn gzip_frame_compresses_text_and_keeps_small_or_incompressible_plain() {
-        use std::io::Read;
-        let compressible = format!("{{\"text\":\"{}\"}}", "verre-payload-".repeat(1024));
-        match gzip_frame(compressible.clone()) {
-            Message::Binary(bytes) => {
-                assert!(bytes.len() < compressible.len() / 5);
-                let mut decoded = String::new();
-                flate2::read::GzDecoder::new(&bytes[..])
-                    .read_to_string(&mut decoded)
-                    .unwrap();
-                assert_eq!(decoded, compressible);
-            }
-            other => panic!("expected compressed binary frame, got {other:?}"),
-        }
-
-        // Small or hard-to-shrink payloads that do not beat the savings margin stay plain text.
-        assert!(matches!(
-            gzip_frame(r#"{"id":1,"result":{"ok":true}}"#.into()),
-            Message::Text(_)
-        ));
-    }
-
     #[tokio::test]
-    async fn negotiated_gzip_compresses_only_remote_large_frames() {
+    async fn local_frames_stay_plain_text_even_when_advertising_gzip() {
         use futures_util::{SinkExt, StreamExt};
-        use std::io::Read;
         use tokio_tungstenite::{
             connect_async,
-            tungstenite::{self, client::IntoClientRequest},
+            tungstenite::{self},
         };
 
         let root = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(root.path().join(".verre"), root.path().into()).unwrap();
         let local_session = home.new_local_session().unwrap();
-        let device_id = "0123456789abcdef0123456789abcdef".to_owned();
-        let remote_secret = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
-        let remote_session = format!("{device_id}.{remote_secret}");
-        home.change_state(|state| {
-            state.devices.insert(
-                device_id.clone(),
-                crate::home::Device {
-                    token_hash: crate::home::device_token_hash(remote_secret),
-                    lan: false,
-                    details: verre_proto::rpc::RemoteDevice {
-                        id: device_id.clone(),
-                        name: "iPhone".into(),
-                        created_at: 0,
-                        last_seen_at: None,
-                        current: false,
-                        manage_host: false,
-                    },
-                    push: None,
-                },
-            );
-        })
-        .unwrap();
         let core = Core::new(home, crate::registry::Registry::default());
         let mut server = Server::bind(core.clone(), Some(0)).await.unwrap();
-        server
-            .enable_remote_proxy("https://verre.example.test:8443")
-            .unwrap();
         let local_url = format!("ws://{}/api/ws", server.address());
         let (stop, stopping) = tokio::sync::oneshot::channel();
         let serving = tokio::spawn(server.serve(async {
             let _ = stopping.await;
         }));
 
-        // Store a compressible 16 KiB prefs object for both local and remote devices.
         let large_value = "repeated-setting-value-".repeat(800);
         core.prefs_set("local", json!({ "blob": large_value }))
             .unwrap();
-        core.prefs_set(&device_id, json!({ "blob": large_value }))
-            .unwrap();
-
-        let remote_request = || {
-            let mut req = local_url.clone().into_client_request().unwrap();
-            req.headers_mut()
-                .insert("Host", HeaderValue::from_static("verre.example.test:8443"));
-            req.headers_mut().insert(
-                "Origin",
-                HeaderValue::from_static("https://verre.example.test:8443"),
-            );
-            req
-        };
-
-        // Remote client with compression: ["gzip"] gets binary gzip for large payloads and text for small ones.
-        let (mut compressed, _) = connect_async(remote_request()).await.unwrap();
-        compressed
-            .send(tungstenite::Message::Text(
-                json!({
-                    "id": 1,
-                    "method": "app.hello",
-                    "params": {
-                        "protocolVersion": 1,
-                        "clientName": "test",
-                        "session": remote_session,
-                        "compression": ["gzip"],
-                    },
-                })
-                .to_string()
-                .into(),
-            ))
-            .await
-            .unwrap();
-        assert!(matches!(
-            compressed.next().await.unwrap().unwrap(),
-            tungstenite::Message::Text(_)
-        ));
-        compressed
-            .send(tungstenite::Message::Text(
-                json!({"id": 2, "method": "app.ping", "params": {}})
-                    .to_string()
-                    .into(),
-            ))
-            .await
-            .unwrap();
-        assert!(matches!(
-            compressed.next().await.unwrap().unwrap(),
-            tungstenite::Message::Text(_)
-        ));
-        compressed
-            .send(tungstenite::Message::Text(
-                json!({"id": 3, "method": "prefs.get", "params": {}})
-                    .to_string()
-                    .into(),
-            ))
-            .await
-            .unwrap();
-        let frame = compressed.next().await.unwrap().unwrap();
-        match frame {
-            tungstenite::Message::Binary(bytes) => {
-                assert!(bytes.len() < 1024);
-                let mut decoded = String::new();
-                flate2::read::GzDecoder::new(&bytes[..])
-                    .read_to_string(&mut decoded)
-                    .unwrap();
-                let value: serde_json::Value = serde_json::from_str(&decoded).unwrap();
-                assert_eq!(value["id"], 3);
-                assert_eq!(value["result"]["prefs"]["blob"], large_value);
-            }
-            other => panic!("expected gzipped binary response, got {other:?}"),
-        }
-
-        // Legacy remote client without compression still receives plain text.
-        let (mut plain, _) = connect_async(remote_request()).await.unwrap();
-        plain
-            .send(tungstenite::Message::Text(
-                json!({
-                    "id": 1,
-                    "method": "app.hello",
-                    "params": {
-                        "protocolVersion": 1,
-                        "clientName": "legacy",
-                        "session": remote_session,
-                    },
-                })
-                .to_string()
-                .into(),
-            ))
-            .await
-            .unwrap();
-        assert!(matches!(
-            plain.next().await.unwrap().unwrap(),
-            tungstenite::Message::Text(_)
-        ));
-        plain
-            .send(tungstenite::Message::Text(
-                json!({"id": 2, "method": "prefs.get", "params": {}})
-                    .to_string()
-                    .into(),
-            ))
-            .await
-            .unwrap();
-        let frame = plain.next().await.unwrap().unwrap();
-        match frame {
-            tungstenite::Message::Text(text) => {
-                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-                assert_eq!(value["id"], 2);
-                assert_eq!(value["result"]["prefs"]["blob"], large_value);
-            }
-            other => panic!("expected plain text response for legacy client, got {other:?}"),
-        }
-
         // Local desktop client keeps plain text even when advertising gzip (no loopback CPU cost).
         let (mut local, _) = connect_async(&local_url).await.unwrap();
         local

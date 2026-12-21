@@ -4,7 +4,6 @@ mod badge;
 mod core;
 mod files;
 mod fonts;
-mod updater;
 #[cfg(target_os = "windows")]
 mod portable_notify;
 
@@ -45,9 +44,6 @@ const MACOS_TOPBAR_HEIGHT: f64 = 48.0;
 pub(crate) struct CoreShutdown(pub(crate) Mutex<Option<ShutdownHandle>>);
 
 struct LocalOrigin(String);
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) struct InstanceTag(Option<String>);
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -103,7 +99,6 @@ pub fn run() -> Result<()> {
     let app = builder
         .invoke_handler(tauri::generate_handler![
             files::save_download,
-            files::open_host,
             files::desktop_recovery,
             list_font_families,
             launch_at_login,
@@ -116,20 +111,8 @@ pub fn run() -> Result<()> {
         )
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin({
-            let mut updater = tauri_plugin_updater::Builder::new();
-            if let Some(pubkey) = option_env!("VERRE_UPDATER_PUBKEY")
-                .map(str::trim)
-                .filter(|key| !key.is_empty())
-            {
-                updater = updater.pubkey(pubkey);
-            }
-            updater.build()
-        })
         .setup(move |app| {
             let tag = tag.as_deref();
-            #[cfg(not(target_os = "macos"))]
-            app.manage(InstanceTag(tag.map(str::to_owned)));
             #[cfg(not(target_os = "macos"))]
             if let Some(dir) = verre_home(app.handle()).filter(|_| tag.is_none()) {
                 std::thread::spawn(move || remove_stale_instances(&dir.join("webview-instances")));
@@ -138,12 +121,6 @@ pub fn run() -> Result<()> {
             let core = tauri::async_runtime::block_on(crate::core::start());
             let (language_rx, lang) = match core {
                 Ok(mut handle) => {
-                    if let Some(core_arc) = handle.embedded_core.upgrade() {
-                        core_arc.set_updater(Arc::new(crate::updater::DesktopUpdater::new(
-                            handle_app.clone(),
-                            Arc::downgrade(&core_arc),
-                        )));
-                    }
                     app.manage(handle.embedded_core.clone());
                     app.manage(CoreShutdown(Mutex::new(handle.shutdown.take())));
                     let language_rx = handle.language_rx.clone();
@@ -259,8 +236,6 @@ fn core_window(
     if url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost")) {
         app.manage(LocalOrigin(origin.ascii_serialization()));
     }
-    #[cfg(target_os = "windows")]
-    let allowed_mic_origin = origin.ascii_serialization();
     let initial_theme = handle
         .theme_rx
         .as_mut()
@@ -321,8 +296,6 @@ fn core_window(
     watch_window_close(&window, handle.embedded_core.clone());
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     watch_window_state(&window);
-    #[cfg(target_os = "windows")]
-    allow_loopback_microphone(&window, allowed_mic_origin);
     if let Some(mut theme) = handle.theme_rx {
         let window = window.clone();
         tauri::async_runtime::spawn(async move {
@@ -591,57 +564,11 @@ fn watch_window_close(window: &WebviewWindow, core: Weak<Core>) {
                 api.prevent_close();
                 let _ = w.hide();
                 report_hidden(&w, true);
-            } else {
-                for (label, remote) in w.app_handle().webview_windows() {
-                    if label.starts_with("host-") {
-                        let _ = remote.close();
-                    }
-                }
             }
         }
     });
 }
 
-#[cfg(target_os = "windows")]
-fn allow_loopback_microphone(window: &WebviewWindow, allowed_origin: String) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION,
-        COREWEBVIEW2_PERMISSION_STATE_ALLOW,
-    };
-    use webview2_com::{take_pwstr, PermissionRequestedEventHandler};
-    use windows_core::PWSTR;
-
-    let _ = window.with_webview(move |webview| unsafe {
-        let Ok(core) = webview.controller().CoreWebView2() else {
-            return;
-        };
-        let mut token = 0i64;
-        let handler = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
-            let Some(args) = args else {
-                return Ok(());
-            };
-            let mut kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
-            if args.PermissionKind(&mut kind).is_ok()
-                && kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
-            {
-                let mut raw_uri = PWSTR::null();
-                if args.Uri(&mut raw_uri).is_ok() {
-                    let uri = take_pwstr(raw_uri);
-                    if Url::parse(&uri)
-                        .is_ok_and(|parsed| parsed.origin().ascii_serialization() == allowed_origin)
-                    {
-                        let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
-                    }
-                }
-            }
-            Ok(())
-        }));
-        let _ = core.add_PermissionRequested(&handler, &mut token);
-    });
-}
-
-/// Tells the page about the window state its title bar depends on: maximized on Windows (the
-/// caption button glyph), full screen on macOS (the traffic lights leave the title strip).
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn watch_window_state(window: &WebviewWindow) {
     #[cfg(target_os = "windows")]
@@ -679,26 +606,8 @@ fn normalize_desktop_lang(tag: &str) -> Option<&'static str> {
     let mut parts = cleaned.split('-').filter(|part| !part.is_empty());
     let base = parts.next()?;
     match base {
-        "zh" => {
-            for sub in parts {
-                if sub.len() == 1 {
-                    break;
-                }
-                if matches!(sub, "hant" | "tw" | "hk" | "mo") {
-                    return Some("zh-Hant");
-                }
-                if matches!(sub, "hans" | "cn" | "sg") {
-                    return Some("zh");
-                }
-            }
-            Some("zh")
-        }
+        "zh" => Some("zh"),
         "en" => Some("en"),
-        "ja" => Some("ja"),
-        "ko" => Some("ko"),
-        "es" => Some("es"),
-        "de" => Some("de"),
-        "fr" => Some("fr"),
         _ => None,
     }
 }
@@ -799,12 +708,6 @@ fn system_lang() -> &'static str {
 fn tray_labels(lang: &str, tag: Option<&str>) -> (String, String) {
     match lang {
         "zh" => (instance_title("打开 Verre", tag), "退出".into()),
-        "zh-Hant" => (instance_title("開啟 Verre", tag), "結束".into()),
-        "ja" => (instance_title("Verre を開く", tag), "終了".into()),
-        "ko" => (instance_title("Verre 열기", tag), "종료".into()),
-        "es" => (instance_title("Abrir Verre", tag), "Salir".into()),
-        "de" => (instance_title("Verre öffnen", tag), "Beenden".into()),
-        "fr" => (instance_title("Ouvrir Verre", tag), "Quitter".into()),
         _ => (instance_title("Open Verre", tag), "Quit".into()),
     }
 }
@@ -1073,57 +976,28 @@ mod tests {
 
     #[test]
     fn tray_labels_and_badge_icon_match_language_and_counts() {
-        assert_eq!(normalize_desktop_lang("zh-TW"), Some("zh-Hant"));
-        assert_eq!(normalize_desktop_lang("zh_HK.UTF-8"), Some("zh-Hant"));
-        assert_eq!(normalize_desktop_lang("zh-Hant-TW"), Some("zh-Hant"));
+        assert_eq!(normalize_desktop_lang("zh-TW"), Some("zh"));
+        assert_eq!(normalize_desktop_lang("zh_HK.UTF-8"), Some("zh"));
+        assert_eq!(normalize_desktop_lang("zh-Hant-TW"), Some("zh"));
         assert_eq!(normalize_desktop_lang("zh-CN"), Some("zh"));
         assert_eq!(normalize_desktop_lang("zh-x-hk"), Some("zh"));
         assert_eq!(normalize_desktop_lang("zh-Hans-u-ca-chinese"), Some("zh"));
-        assert_eq!(normalize_desktop_lang("ja_JP.UTF-8"), Some("ja"));
-        assert_eq!(normalize_desktop_lang("ko-KR"), Some("ko"));
-        assert_eq!(normalize_desktop_lang("es-MX"), Some("es"));
-        assert_eq!(normalize_desktop_lang("de-AT"), Some("de"));
-        assert_eq!(normalize_desktop_lang("fr-CA"), Some("fr"));
+        assert_eq!(normalize_desktop_lang("ja_JP.UTF-8"), None);
+        assert_eq!(normalize_desktop_lang("ko-KR"), None);
+        assert_eq!(normalize_desktop_lang("es-MX"), None);
+        assert_eq!(normalize_desktop_lang("de-AT"), None);
+        assert_eq!(normalize_desktop_lang("fr-CA"), None);
         assert_eq!(normalize_desktop_lang("pt-BR"), None);
 
         assert_eq!(resolve_desktop_lang(Some("zh")), "zh");
-        assert_eq!(resolve_desktop_lang(Some("zh-Hant")), "zh-Hant");
-        assert_eq!(resolve_desktop_lang(Some("zh-TW")), "zh-Hant");
-        assert_eq!(resolve_desktop_lang(Some("ja")), "ja");
-        assert_eq!(resolve_desktop_lang(Some("ko")), "ko");
-        assert_eq!(resolve_desktop_lang(Some("es")), "es");
-        assert_eq!(resolve_desktop_lang(Some("de")), "de");
-        assert_eq!(resolve_desktop_lang(Some("fr")), "fr");
+        assert_eq!(resolve_desktop_lang(Some("zh-Hant")), "zh");
+        assert_eq!(resolve_desktop_lang(Some("zh-TW")), "zh");
         assert_eq!(resolve_desktop_lang(Some("en")), "en");
         assert_eq!(resolve_desktop_lang(Some("system")), system_lang());
 
         assert_eq!(
             tray_labels("zh", Some("verre-dev")),
             ("打开 Verre (dev)".into(), "退出".into())
-        );
-        assert_eq!(
-            tray_labels("zh-Hant", None),
-            ("開啟 Verre".into(), "結束".into())
-        );
-        assert_eq!(
-            tray_labels("ja", None),
-            ("Verre を開く".into(), "終了".into())
-        );
-        assert_eq!(
-            tray_labels("ko", None),
-            ("Verre 열기".into(), "종료".into())
-        );
-        assert_eq!(
-            tray_labels("es", None),
-            ("Abrir Verre".into(), "Salir".into())
-        );
-        assert_eq!(
-            tray_labels("de", None),
-            ("Verre öffnen".into(), "Beenden".into())
-        );
-        assert_eq!(
-            tray_labels("fr", None),
-            ("Ouvrir Verre".into(), "Quitter".into())
         );
         assert_eq!(
             tray_labels("en", None),

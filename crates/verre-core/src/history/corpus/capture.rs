@@ -10,7 +10,7 @@ use rusqlite::{
     types::{ToSqlOutput, ValueRef},
     Connection,
 };
-use verre_store_antigravity::sqlite::open_readonly;
+use verre_store_sqlite::open_readonly;
 
 use super::*;
 

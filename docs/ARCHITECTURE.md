@@ -7,13 +7,13 @@ The core owns its data directory exclusively. The on-disk SQLite index uses a WA
 ## Shape
 
 ```
- desktop window (Tauri, system WebView)      browser / phone (private HTTPS)
-              \                                   /
-               \        HTTP + one WebSocket     /
+         desktop window (Tauri, system WebView)
+                         |
+               loopback HTTP + WebSocket
                 +----------- verre-core --------+        one Rust process
-                |  server      (axum, embedded UI, auth, pairing)
+                |  server      (axum, embedded UI, local auth)
                 |  sessions    (live threads, event log, subscriptions, idle release)
-                |  adapters    claude | codex | acp (20 built-in presets + custom ACP)
+     |  adapters    Codex | ACP (DSH, OpenCode, Pi)
                 |  history     read-only readers of each agent's own store
                 |  links       parent/child sessions across agents
                 |  index       ~/.verre/index.db (SQLite + FTS5)
@@ -22,20 +22,19 @@ The core owns its data directory exclusively. The on-disk SQLite index uses a WA
         claude -p (stream-json)   codex app-server   agy/devin/kiro-cli/dsh/codebuddy/... (acp)
 ```
 
-The desktop app and `verre serve` are the same core. The Tauri shell only creates a window that loads the core's local URL, a tray icon and single-instance handling. The UI is identical in the window and in a remote browser.
+The desktop app and `verre serve` are the same core. The Tauri shell only creates a window that loads the core's local URL, a tray icon and single-instance handling.
 
 ## Data directory
 
-Verre writes under `~/.verre` (`VERRE_HOME` overrides), and in the quick chat and voice folders the user may choose instead in **Settings → Storage**:
+Verre writes under `~/.verre` (`VERRE_HOME` overrides), and in the quick chat folders the user may choose instead in **Settings → Storage**:
 
 - `core.lock`: an operating system lock held for the lifetime of the core. Each data directory has one owner. To run a desktop or CLI build alongside another core, give each a different `VERRE_HOME`.
 - `config.json`: `Settings` from `verre-proto`.
-- `state.json`: local bootstrap token, session token hashes, paired devices and their push subscriptions, the push signing key, per-device preferences, thread and project overlays, cached agent options, official rate-limit snapshots, and the folders chosen in Settings → Storage (`locations`).
+- `state.json`: local bootstrap token, session token hashes, local preferences, thread and project overlays, cached agent options, official rate-limit snapshots, and the folders chosen in Settings → Storage (`locations`).
 - `index.db`: thread index and full-text search. Disposable; rebuilt from the agents' stores. Hourly upkeep rebuilds the file when at least 64 MiB and a quarter of it are free pages. When it cannot open, the core runs on an in-memory index and reports why in `AppInfo.indexError`.
 - `raw/<sha256(thread-id)>.jsonl`: wire log of each session attached in Verre (4 MiB per-session ring cap preserving the launch/handshake prefix; `spawn` env values and Codex `config/read` replies redacted). Hourly upkeep keeps the files changed in the last 7 days within 32 MiB, newest first; `storage.clearDiagnostics` removes them all. A session's log, title, archive and pin overlays go when an authoritative listing of its agent no longer has it.
-- `logs/core.log`: Verre's own diagnostic log. Lines are appended; at 256 KiB the file becomes `core.log.1`, replacing the previous one. Each voice transcription adds a line with the clip length, its peak level, the engine, the time taken and the number of characters, never the words.
+- `logs/core.log`: Verre's own diagnostic log. Lines are appended; at 256 KiB the file becomes `core.log.1`, replacing the previous one.
 - `scratch/<date>-<title>-<id>/`: the working folder of each quick chat started without a project, unless the user chose another folder for new quick chats. A quick chat keeps running in the folder it started in, because each agent resumes a session by its working folder, so earlier quick chat folders stay where they are and are still listed in `AppInfo.quickChatDirs`.
-- `voice/`: offline voice runtimes (`sherpa-onnx` and `CrispASR`), Silero VAD weights, ASR models, and the optional built-in local polishing model, installed only on request and evicted from memory after idle. A chosen voice folder replaces it; the files move with it, renamed on the same drive and copied otherwise.
 - `webview/` and `webview-instances/<tag>/`: the desktop window's WebView profile on Windows and Linux. The HTTP cache is capped at 16 MiB on Windows. At startup the main build removes `webview-instances/<tag>/` profiles of side-by-side builds that nobody opened for two weeks.
 
 A chosen folder must be empty or new and outside every folder Verre already uses, so Verre's files are never mixed with others.
@@ -52,9 +51,11 @@ Verre also reads one optional file it never writes: `rate-limits.json`, a rate-l
 
 The core resolves each agent's limits with one rule. An entry with `"override": true` always wins. Otherwise the newer of the agent's own reading and the feed entry wins, and either one fills in when the other is missing. Fetching quota with an agent's credentials belongs to that separate tool; Verre itself only runs an agent's own read-only quota command (for example `agy usage --json`).
 
-See [SECURITY.md](../SECURITY.md) for the full local data boundary, redaction rules, and paired-device restrictions.
+See [SECURITY.md](../SECURITY.md) for the full local data boundary and redaction rules.
 
 ## Agent adapters
+
+The R22 Windows build registers Codex, DeepSeek Harness, OpenCode and Pi. The other adapter descriptions below document upstream implementations. R22 does not register custom ACP commands.
 
 Adapters implement `verre_agent_api::Agent` and emit `SessionEvent`s. The core assigns item ordinals and produces the UI's `verre_proto::ThreadEvent`s. A multiplexed session's raw log contains the process launch, handshake, and wire traffic for that session.
 
@@ -85,7 +86,7 @@ This is the protocol the official Claude Agent SDK uses under the hood. One proc
 - Control protocol: `initialize`, `can_use_tool` (permission requests, including `AskUserQuestion`), `interrupt`, `set_permission_mode`, `set_model`, and `apply_flag_settings` for the effort level and fast mode, sent only after the user changes them. Reference: the `@anthropic-ai/claude-agent-sdk` package (types in `sdk.d.ts`) and the open-source Python SDK.
 - History: `~/.claude/projects/<encoded cwd>/<session>.jsonl`, read-only. Sidechain (sub-agent) records are shown under their `Task` tool call.
 
-### ACP agents: built-in presets & custom commands
+### ACP agents
 
 One generic ACP v1 client (`agent-client-protocol` crate or a small hand-written JSON-RPC layer; pick whichever is lighter and more tolerant). Covers 20 built-in presets (`antigravity`, `devin`, `kiro`, `gemini`, `opencode`, `cursor`, `copilot`, `goose`, `cline`, `kimi`, `qwen-code`, `droid`, `amp`, `auggie`, `vibe`, `kilo`, `grok`, `deepseek`, `codebuddy`, `pi`) and any user-configured stdio ACP command. By default one shared process serves all sessions of an agent (`RuntimeScope::Shared`); presets whose CLI binds process-level `cwd` to a single workspace (such as `codebuddy --acp`) use `RuntimeScope::PerWorkspace` so each workspace directory runs in its own isolated child process launched with that directory as its OS `cwd`. Probe processes started without a workspace default to a neutral directory rather than inheriting Verre's install directory.
 
@@ -180,16 +181,12 @@ Matching prefers exact evidence, then prompts, then matching directories and exe
 
 `verre threads` lists indexed roots, including archived roots. `verre threads --children-of <id>` lists children. `verre threads --search <phrase>` searches titles and messages. Both leave out automated and internal sessions unless `--include-internal` is given. `verre links` lists the tier and both thread IDs and titles.
 
-## Server and remote access
+## Local server
 
-- The server binds `127.0.0.1`. The desktop client can explicitly enable remote access and start Tailscale Serve on HTTPS port `8443` for the machine's Tailscale DNS name. Verre runs a process-scoped Serve entry in the background. Disabling remote access or exiting removes that entry. If the Serve process exits, Core clears its address and pending pairing code, disconnects its clients, and publishes the new status. Verre refuses to take an occupied port `8443`.
-- The host can instead explicitly allow one HTTPS origin served by an independently managed reverse proxy. The proxy forwards HTTP and WebSocket to the same loopback Core instance. A headless host can declare the origin with `verre serve --port … --remote-url …`. See [remote access](remote.md).
-- LAN / private-network access enumerates available RFC 1918 IPv4 interfaces plus recognized VPN overlay interfaces in `100.64.0.0/10` (such as Tailscale and ZeroTier) on the host and binds a second listener on the chosen interface (or the preferred default-route LAN interface when omitted, same port when free), serving the same app over plain HTTP. Public, unspecified (`0.0.0.0`), link-local, loopback, and unrecognized carrier CGNAT addresses are never exposed. Requests on it are classified by the listener, never by `Host`: they must name that exact address, accept only an `http` origin, never reach local token exchange, and use the TCP peer for pairing limits (`X-Forwarded-For` is ignored). Stopping LAN access closes the listener and its sockets.
-- With `remoteResume` on, the server restarts the method kept in `state.json` (`remote`, cleared when the user stops remote access) at launch, retrying for about a minute while Tailscale or the network comes up; the last failure is reported as `resumeError`.
-- All HTTP routes and WebSocket upgrades check `Host` and any supplied `Origin`. The active remote authority must match the configured proxy or Verre's active Serve entry. Only the loopback origin supports local token exchange. Stopping remote access or switching its origin clears the pairing code and disconnects sockets on the old origin.
-- The desktop exchanges its bootstrap token for a local session token. Remote devices exchange a single-use, 10-minute code for a paired session token. Global and per-peer budgets apply to each pairing code. The core stores session hashes and validates the supplied token in `app.hello` or the HTTP bearer header. WebSockets must authenticate within four seconds. Disabling remote access or revoking a device closes its remote sockets. The local client can revoke its issued session tokens through `remote.revokeDevice` with device ID `local`.
-- HTTP endpoints: `GET /api/health`, `POST /api/auth/local`, `POST /api/auth/pair`, `GET /api/ws`, and the static UI with SPA fallback. Everything else goes over the WebSocket (see `docs/API.md`).
-- The UI is embedded in the binary from `apps/web/dist`. In development `VERRE_WEB_DIR` serves it from disk, and the Vite dev server proxies `/api` to the core.
+- The service listens only on 127.0.0.1. It validates Host and Origin, rejects forwarding headers and accepts only locally issued sessions.
+- The window exchanges the bootstrap token through `/api/auth/local` and authenticates the WebSocket with `app.hello`. Native desktop notifications remain available.
+- Release builds embed `apps/web/dist` and ignore development overrides for the server URL and asset directory. Mock data requires a development session or a separate mock build.
+- Legacy pairing data and retired configuration fields stay on disk for rollback. No remote listener, device pairing, Web Push, dictation or upstream update worker is started.
 
 ## Verifiable cleanliness
 
@@ -204,5 +201,4 @@ Matching prefers exact evidence, then prompts, then matching directories and exe
 - **M1** server + UI + desktop shell on Windows: new and continued threads for all four agents.
 - **M2** history for all four agents, filters, full-text search.
 - **M3** links between agents, live child sessions.
-- **M4** remote access: pairing, `tailscale serve`, phone layout, reconnect.
 - **M5** macOS and Linux builds, installers, `verre serve`, docs.

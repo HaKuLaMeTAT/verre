@@ -106,37 +106,12 @@ pub enum ServerEvent {
         total: u32,
         done: bool,
     },
-    #[serde(rename = "remote.updated")]
-    RemoteUpdated { status: RemoteStatus },
-    /// Settings → Storage changed where quick chats or voice models are kept.
+    /// Settings changed where new quick chats are kept.
     #[serde(rename = "storage.updated")]
     StorageUpdated { status: StorageStatus },
-    /// Local desktop shell request to focus a specific thread (e.g. notification click). Only
-    /// local clients receive it; paired devices stay where they are.
+    /// Focus a specific thread, for example after a notification click.
     #[serde(rename = "app.navigate")]
     AppNavigate { thread_id: String },
-    /// Download and install progress for the on-demand local voice engine.
-    #[serde(rename = "voice.progress")]
-    VoiceProgress {
-        stage: String,
-        #[ts(type = "number")]
-        downloaded_bytes: u64,
-        #[ts(type = "number")]
-        total_bytes: u64,
-        done: bool,
-        error: Option<String>,
-    },
-    /// Download and install progress for in-app desktop updates.
-    #[serde(rename = "update.progress")]
-    UpdateProgress {
-        stage: String,
-        #[ts(type = "number")]
-        downloaded_bytes: u64,
-        #[ts(type = "number | null")]
-        total_bytes: Option<u64>,
-        done: bool,
-        error: Option<String>,
-    },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
@@ -189,7 +164,7 @@ pub struct AppInfo {
     pub platform: String,
     pub hostname: String,
     pub home_dir: String,
-    /// Verre's data folder. Quick chats and voice models may be kept elsewhere (`storage.status`).
+    /// Verre's data folder. Quick chats may be kept elsewhere (`storage.status`).
     pub data_dir: String,
     /// Every folder whose subfolders are Verre quick chats: the one new chats go to first, then
     /// the folders earlier ones still run in.
@@ -205,36 +180,6 @@ pub struct AppInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub index_error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct UpdateCheckResult {
-    pub current_version: String,
-    pub latest_version: Option<String>,
-    pub available: bool,
-    pub can_auto_install: bool,
-    pub release_url: Option<String>,
-    pub notes: Option<String>,
-    pub published_at: Option<String>,
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct UpdateInstallParams {
-    #[serde(default)]
-    #[ts(optional)]
-    pub force: Option<bool>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct UpdateInstallResult {
-    pub restarting: bool,
-    pub opened_external: bool,
 }
 
 // --- agents ------------------------------------------------------------------------------------
@@ -972,42 +917,6 @@ pub struct PresenceParams {
     pub visible: bool,
 }
 
-/// Web Push for the calling device. Available to paired devices on an HTTPS connection; the desktop
-/// window uses native notifications instead.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct PushStatus {
-    pub available: bool,
-    /// The host's application server key (uncompressed P-256 point, base64url) for
-    /// `PushManager.subscribe`.
-    pub public_key: Option<String>,
-    pub subscribed: bool,
-}
-
-/// A browser push subscription. Only the push services of major browsers are accepted.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct PushSubscribeParams {
-    pub endpoint: String,
-    pub p256dh: String,
-    pub auth: String,
-    pub labels: PushLabels,
-}
-
-/// Notification text in the device's language; the host has no translations of its own.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase", default)]
-#[ts(export)]
-pub struct PushLabels {
-    pub finished: String,
-    pub needs_input: String,
-    pub failed: String,
-    /// Sent once after subscribing, to confirm delivery.
-    pub enabled: String,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -1082,209 +991,6 @@ pub struct AgentSettings {
     pub env: BTreeMap<String, String>,
 }
 
-/// A user-defined ACP agent: any command that speaks ACP on stdio.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct CustomAcpAgent {
-    pub id: String,
-    pub name: String,
-    pub command: String,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
-}
-
-/// Voice dictation configuration. No API keys or credentials are ever stored.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase", default)]
-#[ts(export)]
-pub struct VoiceSettings {
-    pub model_id: Option<String>,
-    /// Recognition language (`zh`, `en`, `ja`, `ko`, `yue`). None detects it.
-    pub language: Option<String>,
-    /// One entry per line: a word the model should favour, or `spoken = written` to replace
-    /// `spoken` after recognition.
-    pub terms: Vec<String>,
-    /// Favour common developer terms when the model supports hotwords.
-    pub developer_terms: bool,
-    /// Drop standalone hesitation sounds such as "um" and "uh".
-    pub remove_fillers: bool,
-    /// Optional local OpenAI-compatible `/v1/audio/transcriptions` URL.
-    pub endpoint_url: Option<String>,
-    /// Optional model name sent to `endpoint_url`.
-    pub endpoint_model: Option<String>,
-    /// Optional transcript polishing mode (`off`, `clean`, `polish`). None keeps legacy behaviour
-    /// (`clean` when `cleanup_url` is set, otherwise `off`).
-    pub cleanup_mode: Option<String>,
-    /// Transcript polishing backend (`local` built-in GGUF model, or `endpoint`). None defaults to
-    /// `endpoint` when `cleanup_url` is set, otherwise `local`.
-    pub cleanup_provider: Option<String>,
-    /// Optional local OpenAI-compatible `/v1/chat/completions` URL that tidies transcripts.
-    pub cleanup_url: Option<String>,
-    /// Model name sent to `cleanup_url`.
-    pub cleanup_model: Option<String>,
-    /// Extra instructions appended to the built-in cleanup instructions.
-    pub cleanup_instructions: Option<String>,
-    /// Spoken -> written map from older versions, folded into `terms` when loaded.
-    #[serde(skip_serializing)]
-    #[ts(skip)]
-    pub replacements: BTreeMap<String, String>,
-}
-
-impl Default for VoiceSettings {
-    fn default() -> Self {
-        Self {
-            model_id: None,
-            language: None,
-            terms: Vec::new(),
-            developer_terms: true,
-            remove_fillers: false,
-            endpoint_url: None,
-            endpoint_model: None,
-            cleanup_mode: None,
-            cleanup_provider: None,
-            cleanup_url: None,
-            cleanup_model: None,
-            cleanup_instructions: None,
-            replacements: BTreeMap::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct VoiceModelInfo {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    #[ts(type = "number")]
-    pub download_bytes: u64,
-    pub installed: bool,
-    #[ts(type = "number")]
-    pub installed_bytes: u64,
-    pub active: bool,
-    pub native_punctuation: bool,
-    /// Uses native GPU acceleration (CUDA, Metal, or Vulkan) when available.
-    pub gpu_accelerated: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct VoiceStatus {
-    pub supported: bool,
-    pub installed: bool,
-    pub installing: bool,
-    pub ready: bool,
-    /// `local`, `endpoint`, or `uninstalled`.
-    pub mode: String,
-    pub model_name: String,
-    #[ts(type = "number")]
-    pub download_bytes: u64,
-    #[ts(type = "number")]
-    pub installed_bytes: u64,
-    pub error: Option<String>,
-    pub active_model_id: String,
-    pub models: Vec<VoiceModelInfo>,
-    /// The active engine accepts `VoiceSettings.language`; otherwise it always detects the language.
-    pub language_hint: bool,
-    /// Transcripts go through `voice.cleanup` after dictation completes.
-    pub cleanup: bool,
-    /// Detected or active hardware accelerator (`cuda`, `metal`, `vulkan`, `cpu`).
-    pub accelerator: String,
-    /// Human-readable hardware acceleration label (e.g. `NVIDIA CUDA`, `Apple Metal`, `Vulkan`, `CPU`).
-    pub accelerator_label: String,
-    /// True once a GPU-capable engine has loaded and confirmed its actual runtime backend.
-    #[serde(default)]
-    pub accelerator_verified: bool,
-    /// Present when GPU initialization or VAD failed and fell back.
-    pub accelerator_warning: Option<String>,
-    /// Whether the active local engine's Silero VAD filter model is installed.
-    #[serde(default)]
-    pub vad_installed: bool,
-    /// Effective transcript polishing mode (`off`, `clean`, `polish`).
-    pub cleanup_mode: String,
-    /// Effective transcript polishing provider (`local`, `endpoint`).
-    pub cleanup_provider: String,
-    /// Whether the built-in offline polishing model is supported on this platform.
-    pub cleanup_supported: bool,
-    /// Whether the built-in offline polishing model and runtime are installed.
-    pub cleanup_installed: bool,
-    #[ts(type = "number")]
-    pub cleanup_download_bytes: u64,
-    #[ts(type = "number")]
-    pub cleanup_installed_bytes: u64,
-    pub cleanup_model_name: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export, optional_fields)]
-pub struct VoiceModelParams {
-    pub model_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase", default)]
-#[ts(export, optional_fields)]
-pub struct VoiceWarmupParams {
-    /// Optional visible context terms matching the subsequent `voice.transcribe` call so cached
-    /// hotword-backed models stay warm without reloading.
-    pub context_terms: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export, optional_fields)]
-pub struct VoiceTranscribeParams {
-    /// Base64-encoded 16 kHz mono 16-bit PCM WAV audio.
-    pub audio_base64: String,
-    /// Optional language hint (`auto`, `zh`, `en`, `ja`, `ko`, `yue`).
-    pub language: Option<String>,
-    /// Optional visible context terms (such as current project and agent name) to bias recognition.
-    #[serde(default)]
-    pub context_terms: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct VoiceTranscribeResult {
-    pub text: String,
-    #[ts(type = "number")]
-    pub duration_ms: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export, optional_fields)]
-pub struct VoiceCleanupParams {
-    pub text: String,
-    /// Optional visible context terms (such as current project and agent name).
-    #[serde(default)]
-    pub context_terms: Option<Vec<String>>,
-    /// Optional mode override (`clean` or `polish`).
-    #[serde(default)]
-    pub mode: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct VoiceCleanupResult {
-    pub text: String,
-    /// True when polishing produced a safety-verified edit different from the input.
-    #[serde(default)]
-    pub changed: bool,
-    /// Present when safety checks kept the original transcript instead of an unsafe rewrite.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub fallback_reason: Option<String>,
-}
-
 // --- storage -----------------------------------------------------------------------------------
 
 /// A folder Verre writes to on the machine running the core.
@@ -1304,14 +1010,13 @@ pub struct StorageFolder {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct StorageStatus {
-    /// The data folder, without the quick chat and voice folders listed below.
+    /// The data folder, without the quick chat folders listed below.
     pub data: StorageFolder,
     /// Where new quick chats get their folders.
     pub quick_chats: StorageFolder,
     /// Every other folder in `AppInfo.quick_chat_dirs`, newest first: quick chats from before
     /// the location changed keep running there. A folder may since be empty or gone.
     pub earlier_quick_chats: Vec<StorageFolder>,
-    pub voice: StorageFolder,
     /// What `data` is made of, largest first.
     pub data_parts: Vec<StoragePart>,
 }
@@ -1344,7 +1049,6 @@ pub struct StoragePart {
 #[ts(export)]
 pub enum StorageKind {
     QuickChats,
-    Voice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1362,21 +1066,17 @@ pub struct StorageSetParams {
 pub struct Settings {
     /// Keyed by agent id. Missing entries mean defaults (enabled, auto-detected binary).
     pub agents: BTreeMap<String, AgentSettings>,
-    pub custom_acp_agents: Vec<CustomAcpAgent>,
     /// Stop an idle agent process after this many minutes; the session is resumed on demand. 0 disables.
     pub idle_release_minutes: u32,
     /// Keep running in the tray when the window is closed.
     pub close_to_tray: bool,
     /// Fixed port for the local server. 0 picks a free port.
     pub port: u16,
-    /// Turn remote access back on at launch when it was on as Verre last quit.
-    pub remote_resume: bool,
     /// Preferred external editor (`auto` / None, `cursor`, `code`, `zed`, `system`, or a command).
     pub external_editor: Option<String>,
     /// Show native desktop notifications when background threads need input or finish.
     pub notifications_enabled: bool,
     pub notifications: NotificationSettings,
-    pub voice: VoiceSettings,
     /// When a new session starts with no name, ask agents that can (`SessionManagement.autoTitle`)
     /// for a short title in an isolated side request and save it as the session's own name.
     /// Each title is one extra model request on the user's account, so it is off by default.
@@ -1397,15 +1097,12 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             agents: BTreeMap::new(),
-            custom_acp_agents: Vec::new(),
             idle_release_minutes: 60,
             close_to_tray: false,
             port: 0,
-            remote_resume: false,
             external_editor: None,
             notifications_enabled: true,
             notifications: NotificationSettings::default(),
-            voice: VoiceSettings::default(),
             auto_title: false,
         }
     }
@@ -1417,123 +1114,4 @@ impl Default for Settings {
 pub struct SettingsUpdateParams {
     /// JSON merge patch (RFC 7386) applied to [`Settings`].
     pub patch: Value,
-}
-
-// --- remote access -----------------------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct TailscaleStatus {
-    pub installed: bool,
-    pub running: bool,
-    /// This machine's MagicDNS name, e.g. `host.tailnet.ts.net`.
-    pub dns_name: Option<String>,
-    /// The tailnet has MagicDNS and HTTPS certificates turned on, which Serve needs.
-    pub https_ready: bool,
-    /// The `https://` address when `tailscale serve` is forwarding to Verre.
-    pub serve_url: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct RemoteDevice {
-    #[serde(default)]
-    pub manage_host: bool,
-    pub id: String,
-    pub name: String,
-    #[ts(type = "number")]
-    pub created_at: i64,
-    #[ts(type = "number | null")]
-    pub last_seen_at: Option<i64>,
-    /// The device making this request.
-    pub current: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct LanInterface {
-    /// Human-readable interface name (e.g. `Wi-Fi`, `Tailscale`, `ZeroTier`, `en0`).
-    pub name: String,
-    /// Private or recognized VPN IPv4 address bound on this interface.
-    pub address: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct RemoteStatus {
-    /// Paired devices may connect. The server listens on loopback, plus a selected
-    /// private/VPN IPv4 address while direct HTTP access is on.
-    pub enabled: bool,
-    pub port: u16,
-    pub tailscale: TailscaleStatus,
-    #[serde(default)]
-    pub external_url: Option<String>,
-    /// Plain-HTTP address on the selected private/VPN network while LAN access is on.
-    #[serde(default)]
-    pub lan_url: Option<String>,
-    /// Available private/VPN IPv4 interfaces on this computer (local clients only).
-    #[serde(default)]
-    pub lan_interfaces: Vec<LanInterface>,
-    /// Why turning remote access back on at launch failed.
-    #[serde(default)]
-    pub resume_error: Option<String>,
-    #[serde(default)]
-    #[ts(type = "number | null")]
-    pub pairing_expires_at: Option<i64>,
-    pub devices: Vec<RemoteDevice>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct RemoteSetParams {
-    pub enabled: bool,
-    /// Also start or stop `tailscale serve` for Verre's port.
-    #[serde(default)]
-    pub tailscale_serve: bool,
-    #[serde(default)]
-    #[ts(optional)]
-    pub external_url: Option<String>,
-    /// Listen on a private/VPN IPv4 address over plain HTTP.
-    #[serde(default)]
-    pub lan: bool,
-    /// Specific private/VPN IPv4 address to listen on when `lan` is true.
-    /// Omitted selects the preferred available interface.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub lan_address: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct PairingParams {
-    #[serde(default)]
-    #[ts(optional)]
-    pub manage_host: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct Pairing {
-    #[serde(default)]
-    pub manage_host: bool,
-    /// Short one-time code the user types on the new device.
-    pub code: String,
-    /// Link that opens Verre on the new device with the code filled in, when a remote URL is known.
-    pub url: Option<String>,
-    #[ts(type = "number")]
-    pub expires_at: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct RemoteRevokeParams {
-    pub device_id: String,
 }

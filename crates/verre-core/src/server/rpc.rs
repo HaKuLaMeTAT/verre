@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, VecDeque},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
@@ -11,12 +11,11 @@ use verre_agent_api::{AgentError, Result};
 use verre_proto::{rpc::*, PROTOCOL_VERSION};
 
 use super::{
-    auth::{self, Client},
+    auth::Client,
     HttpState,
 };
 use crate::{
     bad_request, files, internal,
-    service::{in_project, project_directory},
     sessions::Thread,
 };
 
@@ -25,11 +24,6 @@ pub(super) struct Connection {
     pub(super) hello: bool,
     /// Set on the socket's own connection, so `app.presence` knows which client it describes.
     pub(super) presence: Option<u64>,
-    /// A paired device does not follow the desktop shell to the thread of a clicked notification.
-    pub(super) remote: bool,
-    /// Client declared `"gzip"` support in `app.hello`, so large outbound JSON frames may be sent
-    /// as gzip-compressed binary WebSocket frames.
-    pub(super) gzip: bool,
     subscriptions: HashMap<String, Subscription>,
 }
 
@@ -102,7 +96,7 @@ fn client_message_key(
 
 impl Connection {
     pub(super) fn accepts(&mut self, event: &ServerEvent) -> bool {
-        if !self.hello || (self.remote && matches!(event, ServerEvent::AppNavigate { .. })) {
+        if !self.hello {
             return false;
         }
         if let ServerEvent::Thread { thread_id, seq, .. } = event {
@@ -188,14 +182,7 @@ async fn call(
                 )));
             }
             connection.hello = true;
-            connection.gzip = client.remote()
-                && params
-                    .compression
-                    .as_deref()
-                    .is_some_and(|encodings| encodings.iter().any(|encoding| encoding == "gzip"));
-            let mut info = core.app_info(client.remote());
-            info.manage_host = client.manages_host(&core.home);
-            output(info)
+            output(core.app_info(false))
         }
         "app.ping" => empty(),
         "agents.list" => output(AgentsResult {
@@ -203,18 +190,15 @@ async fn call(
         }),
         #[cfg(feature = "acp")]
         "agents.dshBalance" => {
-            client.desktop()?;
             output(core.dsh_balance().await?)
         }
         #[cfg(all(windows, feature = "acp", feature = "codex"))]
         "agents.browserPaths" => {
-            client.desktop()?;
             let [node, cli] = crate::registry::browser_paths()?;
             output([node, cli, core.home.root().join("browser-output")])
         }
         #[cfg(all(windows, feature = "codex"))]
         "agents.computerPaths" => {
-            client.desktop()?;
             let missing = || crate::not_found("Computer Use runtime unavailable");
             let exe = std::env::current_exe().map_err(|_| missing())?;
             let folder = exe.parent().ok_or_else(missing)?.join("computer-host");
@@ -237,38 +221,20 @@ async fn call(
             output(AgentsResult { agents })
         }
         "agents.authenticate" => {
-            client.desktop()?;
             output(core.authenticate(parse(params)?).await?)
         }
         "agents.options" => {
-            let mut params: AgentOptionsParams = parse(params)?;
-            if client.remote() {
-                params.cwd = match params
-                    .cwd
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    Some(cwd) => Some(checked_cwd(state, cwd)?),
-                    None => None,
-                };
-            }
+            let params: AgentOptionsParams = parse(params)?;
             output(core.agent_options(params).await?)
         }
         "agents.mentions" => {
-            let mut params: AgentMentionsParams = parse(params)?;
-            if client.remote() {
-                params.cwd = checked_cwd(state, &params.cwd)?;
-            }
+            let params: AgentMentionsParams = parse(params)?;
             output(core.agent_mentions(params).await?)
         }
         "projects.list" => output(ProjectsResult {
             projects: core.projects()?,
         }),
         "projects.add" => {
-            if !client.manages_host(&core.home) {
-                client.desktop()?;
-            }
             output(core.add_project(parse(params)?)?)
         }
         "projects.remove" => {
@@ -312,9 +278,6 @@ async fn call(
             let mut params: ThreadStartParams = parse(params)?;
             let recover_only = params.recover_only.unwrap_or_default();
             let key = client_message_key(client, params.client_message_id.take(), recover_only)?;
-            if !recover_only && client.remote() && !params.cwd.trim().is_empty() {
-                params.cwd = checked_cwd(state, &params.cwd)?;
-            }
             let (summary, thread) = if let Some(key) = key {
                 let (mut receipt, sender) = state.starts.reserve(key, recover_only)?;
                 if let Some(sender) = sender {
@@ -435,12 +398,6 @@ async fn call(
             thread: core.update_thread_everywhere(parse(params)?).await?,
         }),
         method @ ("threads.delete" | "threads.deletePreview") => {
-            if !client.manages_host(&core.home) {
-                return Err(AgentError::new(
-                    ErrorCode::Unauthorized,
-                    "Only this computer or a device that manages it can delete sessions",
-                ));
-            }
             if method == "threads.deletePreview" {
                 let params: ThreadIdParams = parse(params)?;
                 return output(core.delete_children(&params.thread_id)?);
@@ -472,22 +429,6 @@ async fn call(
                 .path
                 .map(PathBuf::from)
                 .unwrap_or_else(|| core.home.user_home().to_owned());
-            if !client.manages_host(&core.home) {
-                let path = remote_path(state, &path)?;
-                let roots = core.projects()?;
-                let mut result =
-                    tokio::task::spawn_blocking(move || files::list_with_options(&path, false))
-                        .await
-                        .map_err(internal)??;
-                if result
-                    .parent
-                    .as_ref()
-                    .is_some_and(|parent| !in_project(Path::new(parent), &roots))
-                {
-                    result.parent = None;
-                }
-                return output(result);
-            }
             output(
                 tokio::task::spawn_blocking(move || files::list(&path))
                     .await
@@ -495,12 +436,7 @@ async fn call(
             )
         }
         "fs.find" => {
-            let mut params: FsFindParams = parse(params)?;
-            if client.remote() {
-                params.cwd = remote_path(state, Path::new(&params.cwd))?
-                    .to_string_lossy()
-                    .into_owned();
-            }
+            let params: FsFindParams = parse(params)?;
             output(
                 tokio::task::spawn_blocking(move || files::find(params))
                     .await
@@ -509,48 +445,40 @@ async fn call(
         }
         "workspace.gitStatus" => {
             let params: WorkspacePathParams = parse(params)?;
-            let cwd = workspace_cwd(state, client, &params.cwd)?;
-            output(core.git_status(&cwd, client.remote()).await?)
+            let cwd = PathBuf::from(&params.cwd);
+            output(core.git_status(&cwd, false).await?)
         }
         "workspace.gitDiff" => {
             let params: GitDiffParams = parse(params)?;
-            let cwd = workspace_cwd(state, client, &params.cwd)?;
-            output(core.git_diff(&cwd, &params.path, client.remote()).await?)
+            let cwd = PathBuf::from(&params.cwd);
+            output(core.git_diff(&cwd, &params.path, false).await?)
         }
         "workspace.readVisualization" => output(
-            core.read_visualization(parse(params)?, client.remote()).await?,
+            core.read_visualization(parse(params)?, false).await?,
         ),
         "workspace.readFile" => output(
-            core.read_workspace_file(parse(params)?, client.remote())
+            core.read_workspace_file(parse(params)?, false)
                 .await?,
         ),
         "workspace.worktrees" => {
             let params: WorkspacePathParams = parse(params)?;
-            let cwd = workspace_cwd(state, client, &params.cwd)?;
-            output(core.worktrees(&cwd, client.remote()).await?)
+            let cwd = PathBuf::from(&params.cwd);
+            output(core.worktrees(&cwd, false).await?)
         }
         "workspace.openExternal" => {
-            client.desktop()?;
             core.open_external(parse(params)?).await?;
             empty()
         }
         "app.notify" => {
-            client.desktop()?;
             core.notify(parse(params)?);
             empty()
         }
         "app.setBadge" => {
-            client.desktop()?;
             let params: BadgeParams = parse(params)?;
             core.set_badge(params);
             empty()
         }
-        "app.checkUpdate" => output(core.check_update(client.remote()).await?),
-        "app.installUpdate" => {
-            client.desktop()?;
-            output(core.install_update(parse(params)?).await?)
-        }
-        "settings.get" => output(settings_for(client, core.home.settings())),
+        "settings.get" => output(core.home.settings()),
         "prefs.get" => output(Prefs {
             prefs: core.home.prefs(client.device_key()),
         }),
@@ -566,86 +494,15 @@ async fn call(
             }
             empty()
         }
-        "push.status" => output(core.push_status(client.device_key(), client.can_push())?),
-        "push.subscribe" => {
-            if !client.can_push() {
-                return Err(AgentError::new(
-                    ErrorCode::Unauthorized,
-                    "Push notifications need a paired device on an HTTPS connection",
-                ));
-            }
-            output(core.push_subscribe(client.device_key(), parse(params)?)?)
-        }
-        "push.unsubscribe" => {
-            if !client.can_push() {
-                return output(PushStatus::default());
-            }
-            output(core.push_unsubscribe(client.device_key())?)
-        }
         "settings.update" => {
             let params: SettingsUpdateParams = parse(params)?;
-            if !client.manages_host(&core.home) || !management_patch(&params.patch) {
-                client.desktop()?;
-            }
-            output(settings_for(client, core.update_settings(params).await?))
-        }
-        "remote.status" => {
-            if !client.remote() {
-                state.auth.refresh(state).await;
-            }
-            output(auth::status(state, Some(client)))
-        }
-        "remote.set" => {
-            client.desktop()?;
-            state.auth.change(state, parse(params)?).await?;
-            let status = auth::status(state, Some(client));
-            core.publish(ServerEvent::RemoteUpdated {
-                status: status.clone(),
-            });
-            output(status)
-        }
-        "remote.createPairing" => {
-            client.desktop()?;
-            let params: PairingParams = parse(params)?;
-            let pairing = state
-                .auth
-                .create_pairing(params.manage_host.unwrap_or(false))?;
-            core.publish(ServerEvent::RemoteUpdated {
-                status: auth::status(state, None),
-            });
-            output(pairing)
-        }
-        "remote.revokeDevice" => {
-            let params: RemoteRevokeParams = parse(params)?;
-            output(auth::revoke(state, client, &params.device_id)?)
-        }
-        "voice.status" => output(core.voice_status()?),
-        "voice.install" => {
-            client.desktop()?;
-            output(core.voice_install(parse(params)?).await?)
-        }
-        "voice.uninstall" => {
-            client.desktop()?;
-            output(core.voice_uninstall(parse(params)?).await?)
-        }
-        "voice.transcribe" => output(core.voice_transcribe(parse(params)?).await?),
-        "voice.cleanup" => output(core.voice_cleanup(parse(params)?).await?),
-        "voice.warmup" => {
-            let warmup: VoiceWarmupParams = if params.is_null() {
-                VoiceWarmupParams::default()
-            } else {
-                parse(params)?
-            };
-            core.voice_warmup(warmup);
-            empty()
+            output(core.update_settings(params).await?)
         }
         "storage.status" => output(core.storage_status().await?),
         "storage.clearDiagnostics" => {
-            client.desktop()?;
             output(core.clear_diagnostics().await?)
         }
         "storage.set" => {
-            client.desktop()?;
             let params: StorageSetParams = parse(params)?;
             let core = core.clone();
             // Finishes even if this connection drops, so a move is never left half recorded.
@@ -662,72 +519,6 @@ async fn call(
     }
 }
 
-fn settings_for(client: &Client, mut settings: Settings) -> Settings {
-    if client.remote() {
-        for env in settings
-            .agents
-            .values_mut()
-            .map(|a| &mut a.env)
-            .chain(settings.custom_acp_agents.iter_mut().map(|a| &mut a.env))
-        {
-            env.values_mut().for_each(|value| *value = "***".into());
-        }
-    }
-    settings
-}
-
-fn management_patch(patch: &Value) -> bool {
-    patch.as_object().is_some_and(|fields| {
-        fields.iter().all(|(key, value)| match key.as_str() {
-            "idleReleaseMinutes" => value.is_u64(),
-            "notifications" => value.is_object(),
-            "agents" => value.as_object().is_some_and(|agents| {
-                agents.values().all(|agent| {
-                    agent
-                        .as_object()
-                        .is_some_and(|options| options.len() == 1 && agent["enabled"].is_boolean())
-                })
-            }),
-            _ => false,
-        })
-    })
-}
-
-#[test]
-fn management_never_accepts_launch_configuration() {
-    use serde_json::json;
-    assert!(management_patch(
-        &json!({"agents":{"test":{"enabled":true}}})
-    ));
-    assert!(!management_patch(
-        &json!({"agents":{"test":{"enabled":true,"env":{}}}})
-    ));
-    assert!(!management_patch(&json!({"agents":{"test":null}})));
-    assert!(!management_patch(&json!({"customAcpAgents":[]})));
-    assert!(!management_patch(
-        &json!({"idleReleaseMinutes":5, "port":5})
-    ));
-}
-
-fn checked_cwd(state: &HttpState, cwd: &str) -> Result<String> {
-    Ok(remote_path(state, Path::new(cwd))?
-        .to_string_lossy()
-        .into_owned())
-}
-
-fn workspace_cwd(state: &HttpState, client: &Client, cwd: &str) -> Result<PathBuf> {
-    let path = Path::new(cwd);
-    if client.remote() {
-        remote_path(state, path)
-    } else {
-        Ok(path.to_owned())
-    }
-}
-
-fn remote_path(state: &HttpState, path: &Path) -> Result<PathBuf> {
-    project_directory(path, &state.core.projects()?)
-}
-
 fn parse<T: DeserializeOwned>(params: Value) -> Result<T> {
     let params = if params.is_null() {
         Value::Object(Default::default())
@@ -736,21 +527,6 @@ fn parse<T: DeserializeOwned>(params: Value) -> Result<T> {
     };
     serde_json::from_value(params)
         .map_err(|error| bad_request(format!("Invalid parameters: {error}")))
-}
-
-#[cfg(test)]
-#[test]
-fn voice_model_params_allow_legacy_and_targeted_requests() {
-    use serde_json::json;
-
-    for params in [Value::Null, json!({}), json!({"modelId": null})] {
-        assert!(parse::<VoiceModelParams>(params)
-            .unwrap()
-            .model_id
-            .is_none());
-    }
-    let params = parse::<VoiceModelParams>(json!({"modelId": "qwen3-asr"})).unwrap();
-    assert_eq!(params.model_id.as_deref(), Some("qwen3-asr"));
 }
 
 fn output(value: impl Serialize) -> Result<Value> {

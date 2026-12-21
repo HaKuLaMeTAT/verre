@@ -1,10 +1,13 @@
-# Verre Windows 个人版 · R21
+# Verre Windows 个人版 · R22
 
 [English](../../README.md) · [单文件 EXE 构建说明](../windows-r3.md) · [上游 Verre v0.7.10](https://github.com/EveningStudy/verre/tree/8ba145ceded18ff0203c31eaa35f4496a03d6038)
 
 以下是个人版相对 **Verre v0.7.10** 的改动，主要面向 Windows 下的 Codex 和 DeepSeek Harness（DSH）用户。上游发布包不包含这些改动。个人版 Windows x64 单文件 EXE 已内置 WebView2 加载器，系统仍需安装 WebView2 运行时。
 
 ## Windows 个人版功能
+
+- R22 支持简体中文和英语，保留 Codex、DeepSeek Harness（DSH）、OpenCode 和 Pi 四个代理。
+- 桌面界面通过本机回环连接内置服务。移除语音输入、设备配对、远程访问、自定义代理和上游自动更新。个人版需手动更新，模拟数据仅在开发环境或专门的模拟构建中可用。
 
 - **会话操作**。改名和归档先更新显示，保存失败时恢复，连续操作按会话排队。长会话搜索索引保留未变化的消息，减少改名和归档等待。
 - **桌面与预览**。支持交互式 HTML 和图片预览、免安装版通知、重连保留已加载内容和 Windows 10 1909 的截图兼容处理。

@@ -330,10 +330,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   };
 
   const needsSignIn = agent?.auth.state === "required";
-  const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
-  const unknownFolder = remoteClient && !!effectiveCwd && !selectedProject;
   const sendBlocked = needsSignIn ? t("composer.needsSignIn")
-    : unknownFolder ? t("remote.knownProject")
       : missingFolder ? t("sidebar.missing")
         : loadingOptions || optionsReadyFor !== optionContext ? t("common.loading")
           : missingModel ? t("composer.modelUnavailable") : null;

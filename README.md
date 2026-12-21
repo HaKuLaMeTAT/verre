@@ -1,10 +1,13 @@
-# Verre for Windows · R21
+# Verre for Windows · R22
 
 [简体中文](docs/readme/README.zh-CN.md) · [Build the single-file EXE](docs/windows-r3.md) · [Upstream Verre v0.7.10](https://github.com/EveningStudy/verre/tree/8ba145ceded18ff0203c31eaa35f4496a03d6038)
 
 This fork changes how you organize projects, edit interrupted prompts and manage Codex and DeepSeek Harness (DSH) conversations. The changes below are relative to **Verre v0.7.10**. Upstream downloads do not include them. The Windows x64 build bundles the WebView2 loader and still requires the WebView2 runtime.
 
 ## Windows fork features
+
+- R22 supports English and Simplified Chinese. The available agents are Codex, DeepSeek Harness (DSH), OpenCode and Pi.
+- The desktop UI talks to its embedded service over loopback. R22 removes dictation, device pairing, remote access, custom agents and the upstream updater. Install fork releases manually. Mock data is available only in development or explicit mock builds.
 
 - Rename and archive update the view immediately. Failed saves restore the previous state. Edits queue per conversation, and long histories reuse unchanged search entries.
 - Preview interactive HTML and images, receive notifications in portable builds and keep loaded content visible while reconnecting.

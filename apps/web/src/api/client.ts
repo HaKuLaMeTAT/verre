@@ -3,7 +3,8 @@ import { getSession } from "./session";
 import { WsTransport, fetchWorkspacePdf as fetchPdfHttp, httpAuth, wsUrl } from "./ws";
 
 export const isMock =
-  import.meta.env.VITE_MOCK === "1" || new URLSearchParams(location.search).get("mock") === "1";
+  import.meta.env.MODE === "mock" ||
+  (import.meta.env.DEV && (import.meta.env.VITE_MOCK === "1" || new URLSearchParams(location.search).get("mock") === "1"));
 
 let transport: Transport | null = null;
 let auth: AuthApi = httpAuth;

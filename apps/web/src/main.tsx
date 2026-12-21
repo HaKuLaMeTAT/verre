@@ -5,13 +5,11 @@ import { initClient } from "./api/client";
 import { takeLocalToken } from "./api/session";
 import { loadDesktopRecovery } from "./state/store";
 import { App } from "./App";
-import { takePairingCode } from "./components/PairingPage";
 import { ensureLocale } from "./i18n";
 import { applyLanguage, applyTheme, resolvedLanguage, usePrefs } from "./state/prefs";
 
 applyTheme();
 applyLanguage();
-const pairingCode = takePairingCode();
 const localToken = takeLocalToken();
 await Promise.all([
   initClient(),
@@ -24,6 +22,6 @@ await Promise.all([
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App pairingCode={pairingCode} localToken={localToken} />
+    <App localToken={localToken} />
   </StrictMode>,
 );

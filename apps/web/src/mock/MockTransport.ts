@@ -8,8 +8,6 @@ import type {
   ServerEvent,
   ThreadEvent,
   ThreadSummary,
-  VoiceModelInfo,
-  VoiceStatus,
 } from "~/api/types";
 import {
   type AuthApi,
@@ -30,7 +28,6 @@ import {
   fileTree,
   projectFiles,
   projects as projectFixtures,
-  remote as remoteFixture,
   settings as settingsFixture,
 } from "./fixtures";
 
@@ -60,15 +57,6 @@ const MOCK_NEW_FILE = `export function ChangesPanel() {
 
 type Run = { cancelled: boolean; resolveRequest?: (optionId: string) => void };
 
-const MOCK_CLEANUP_MODEL_ID = "cleanup-qwen3-4b";
-const MOCK_CLEANUP_DOWNLOAD_BYTES = 2_497_281_120;
-
-const MOCK_VOICE_MODELS: Omit<VoiceModelInfo, "installed" | "installedBytes" | "active">[] = [
-  { id: "qwen3-asr-1.7b", name: "Qwen3-ASR 1.7B (Q8_0)", description: "", downloadBytes: 3_346_000_000, nativePunctuation: true, gpuAccelerated: true },
-  { id: "qwen3-asr", name: "Qwen3-ASR 0.6B (int8)", description: "", downloadBytes: 878_702_423, nativePunctuation: true, gpuAccelerated: false },
-  { id: "funasr-nano", name: "Fun-ASR-Nano (int8)", description: "", downloadBytes: 841_730_611, nativePunctuation: true, gpuAccelerated: false },
-  { id: "sense-voice", name: "SenseVoice-Small + Punctuation", description: "", downloadBytes: 227_720_639, nativePunctuation: false, gpuAccelerated: false },
-];
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -95,11 +83,6 @@ function textOf(item: Item): string {
   }
 }
 
-const remoteParam = new URLSearchParams(location.search).get("remote");
-const remoteClient = remoteParam !== null;
-const remoteManageHost = remoteParam === "manage";
-/** `?setup` starts with remote access off, on a tailnet without HTTPS certificates. */
-const tailscaleSetup = new URLSearchParams(location.search).has("setup");
 /** `?optionsFail=<agent>` makes that agent's option read fail, to show the retry state. */
 const failingOptions = new URLSearchParams(location.search).get("optionsFail");
 /** Agents that report options only from a live session, like ACP agents without a cache. */
@@ -136,16 +119,10 @@ export class MockTransport implements Transport {
   private agents: AgentInfo[] = structuredClone(agentFixtures);
   private projects: Project[] = structuredClone(projectFixtures);
   private settings = structuredClone(settingsFixture);
-  private remote = structuredClone(
-    tailscaleSetup
-      ? { ...remoteFixture, enabled: false, tailscale: { ...remoteFixture.tailscale, httpsReady: false, serveUrl: null } }
-      : remoteFixture,
-  );
   private nextOrdinal = new Map<string, number>();
   private runs = new Map<string, Run>();
   private counter = 0;
-  private voiceInstalled = new Set<string>();
-  private storage = { quickChats: null as string | null, voice: null as string | null, earlier: [] as string[] };
+  private storage = { quickChats: null as string | null, earlier: [] as string[] };
   private diagnosticsCleared = false;
   private prepared = new Set<string>();
   private prefs: unknown = null;
@@ -409,51 +386,6 @@ export class MockTransport implements Transport {
     finish(run.cancelled ? "cancelled" : "end_turn");
   }
 
-  private voiceStatus(): VoiceStatus {
-    const activeModelId = this.settings.voice.modelId ?? "sense-voice";
-    const models = MOCK_VOICE_MODELS.map((model) => ({
-      ...model,
-      installed: this.voiceInstalled.has(model.id),
-      installedBytes: this.voiceInstalled.has(model.id) ? model.downloadBytes : 0,
-      active: model.id === activeModelId,
-    }));
-    const active = models.find((model) => model.active) ?? models[0]!;
-    const endpoint = !!this.settings.voice.endpointUrl;
-    const cleanupMode = this.settings.voice.cleanupMode ?? (this.settings.voice.cleanupUrl ? "clean" : "off");
-    const cleanupProvider = this.settings.voice.cleanupProvider ?? (this.settings.voice.cleanupUrl ? "endpoint" : "local");
-    const cleanupInstalled = this.voiceInstalled.has(MOCK_CLEANUP_MODEL_ID);
-    const cleanupInstalledBytes = cleanupInstalled ? MOCK_CLEANUP_DOWNLOAD_BYTES : 0;
-    const cleanupReady =
-      cleanupMode !== "off" && (cleanupProvider === "local" ? cleanupInstalled : !!this.settings.voice.cleanupUrl);
-    return {
-      supported: true,
-      installed: active.installed,
-      installing: false,
-      ready: endpoint || active.installed,
-      mode: endpoint ? "endpoint" : active.installed ? "local" : "uninstalled",
-      modelName: active.name,
-      downloadBytes: active.downloadBytes,
-      installedBytes: models.reduce((sum, model) => sum + model.installedBytes, 0) + cleanupInstalledBytes,
-      error: null,
-      activeModelId,
-      models,
-      languageHint: !!this.settings.voice.endpointUrl || activeModelId !== "qwen3-asr",
-      cleanup: cleanupReady,
-      accelerator: "cuda",
-      acceleratorLabel: "NVIDIA CUDA",
-      acceleratorVerified: false,
-      acceleratorWarning: null,
-      vadInstalled: true,
-      cleanupMode,
-      cleanupProvider,
-      cleanupSupported: true,
-      cleanupInstalled,
-      cleanupDownloadBytes: MOCK_CLEANUP_DOWNLOAD_BYTES,
-      cleanupInstalledBytes,
-      cleanupModelName: "Qwen3-4B Instruct (Q4_K_M)",
-    };
-  }
-
   private quickChatDirs() {
     const fallback = `${HOME}\\.verre\\scratch`;
     return [...new Set([this.storage.quickChats ?? fallback, ...[...this.storage.earlier].reverse(), fallback])];
@@ -475,12 +407,10 @@ export class MockTransport implements Transport {
       dataParts: parts,
       quickChats: folder(current!, current !== fallback, quickBytes(current!)),
       earlierQuickChats: earlier.map((path) => folder(path, path !== fallback, quickBytes(path))),
-      voice: folder(this.storage.voice ?? `${HOME}\\.verre\\voice`, this.storage.voice !== null, this.voiceStatus().installedBytes),
     };
   }
 
   private async setStorage(params: Params<"storage.set">): Promise<Result<"storage.set">> {
-    this.desktopOnly();
     const path = params.path?.trim() || null;
     const known = params.kind === "quick_chats" && path !== null && this.storage.earlier.includes(path);
     const listed = path === null ? [] : (Object.entries(fileTree).find(([key]) => key.toLowerCase() === path.toLowerCase())?.[1] ?? []);
@@ -491,28 +421,14 @@ export class MockTransport implements Transport {
       if (previous && previous !== path && !this.storage.earlier.includes(previous)) this.storage.earlier.push(previous);
       this.storage.earlier = this.storage.earlier.filter((dir) => dir !== path);
       this.storage.quickChats = path;
-    } else {
-      const total = this.voiceStatus().installedBytes;
-      for (let copied = 0; total > 0 && copied < total; copied = Math.min(total, copied + total / 8)) {
-        this.emit({ event: "voice.progress", data: { stage: "moving", downloadedBytes: copied, totalBytes: total, done: false, error: null } });
-        await sleep(250);
-      }
-      this.emit({ event: "voice.progress", data: { stage: "moving", downloadedBytes: 0, totalBytes: 0, done: true, error: null } });
-      this.storage.voice = path;
     }
     const status = this.storageStatus();
     this.emit({ event: "storage.updated", data: { status } });
     return status;
   }
 
-  private desktopOnly() {
-    if (remoteClient) throw new RpcFailure("unauthorized", "Local authentication required");
-  }
-
   private startThread(params: Params<"threads.start">): Result<"threads.start"> {
     const trimmed = params.cwd.trim();
-    if (remoteClient && trimmed && !this.projects.some((p) => p.path === trimmed))
-      throw new RpcFailure("unauthorized", "Remote devices can only start threads in known project folders");
     const agent = this.agents.find((a) => a.id === params.agentId);
     if (!agent?.installed) throw new RpcFailure("agent_unavailable", agent?.error ?? "Agent not available");
     if (agent.auth.state === "required") throw new RpcFailure("auth_required", `${agent.name} needs you to sign in first`);
@@ -665,10 +581,10 @@ export class MockTransport implements Transport {
       hostname: "CHRIS-DESK",
       homeDir: HOME,
       dataDir: `${HOME}\\.verre`,
-      manageHost: !remoteClient || remoteManageHost,
+        manageHost: true,
       builtinAgentIds: this.agents.map((agent) => agent.id),
       quickChatDirs: this.quickChatDirs(),
-      remoteClient,
+        remoteClient: false,
     }),
     "agents.computerPaths": () => ["C:/Codex/cua_node/bin/node.exe", "C:/Verre/computer-host/host.mjs"],
     "agents.browserPaths": () => ["C:/node/node.exe", "C:/Verre/browser-host/node_modules/@playwright/mcp/cli.js", "C:/Verre/browser-output"],
@@ -679,7 +595,6 @@ export class MockTransport implements Transport {
       return { agents: this.agents };
     },
     "agents.authenticate": async (params) => {
-      this.desktopOnly();
       await sleep(1200);
       const agent = this.agents.find((a) => a.id === params.agentId);
       if (!agent) throw new RpcFailure("not_found", "Unknown agent");
@@ -719,7 +634,6 @@ export class MockTransport implements Transport {
       };
     },    "projects.list": () => ({ projects: this.projects }),
     "projects.add": (params) => {
-      this.desktopOnly();
       const existing = this.projects.find((p) => p.path.toLowerCase() === params.path.toLowerCase());
       if (existing) return existing;
       const name = params.path.split(/[\\/]/).filter(Boolean).at(-1) ?? params.path;
@@ -969,7 +883,6 @@ export class MockTransport implements Transport {
       };
     },
     "workspace.openExternal": (params) => {
-      this.desktopOnly();
       console.info("[mock] workspace.openExternal", JSON.stringify(params));
       return {};
     },
@@ -977,34 +890,8 @@ export class MockTransport implements Transport {
     "app.notify": () => ({}),
     "app.setBadge": () => ({}),
     "app.presence": () => ({}),
-    "push.status": () => ({ available: false, publicKey: null, subscribed: false }),
-    "push.subscribe": () => ({ available: false, publicKey: null, subscribed: false }),
-    "push.unsubscribe": () => ({ available: false, publicKey: null, subscribed: false }),
-    "app.checkUpdate": () =>
-      new URLSearchParams(location.search).has("update")
-        ? {
-            currentVersion: "0.4.3",
-            latestVersion: "0.4.4",
-            available: true,
-            canAutoInstall: true,
-            releaseUrl: "https://github.com/EveningStudy/verre/releases/tag/v0.4.4",
-            notes:
-              "- **Find in thread:** Ctrl+F opens a find bar that counts matches across the whole thread, including history not loaded yet, and opens folded tool groups to show them.\n- **Search:** Ctrl+K matches every word as you type it and jumps to the matching message.\n- **Links and files:** links open in your browser on click; file paths open a preview, Ctrl+click opens them in your editor.\n- Fixed the scroll bar jumping at the bottom of long agent runs.\n- The search index in `~/.verre/index.db` rebuilds in the background after this update.",
-            publishedAt: new Date(Date.now() - 2 * 86_400_000).toISOString(),
-          }
-        : {
-            currentVersion: "0.4.3",
-            latestVersion: "0.4.3",
-            available: false,
-            canAutoInstall: false,
-            releaseUrl: "https://github.com/EveningStudy/verre/releases/latest",
-            notes: null,
-            publishedAt: null,
-          },
-    "app.installUpdate": () => ({ restarting: false, openedExternal: true }),
     "settings.get": () => this.settings,
     "settings.update": (params) => {
-      this.desktopOnly();
       this.settings = mergePatch(this.settings, params.patch) as typeof this.settings;
       return this.settings;
     },
@@ -1013,52 +900,9 @@ export class MockTransport implements Transport {
       this.prefs = params.prefs;
       return {};
     },
-    "remote.status": () => this.remote,
-    "remote.set": (params) => {
-      this.desktopOnly();
-      this.remote.enabled = params.enabled;
-      const dns = this.remote.tailscale.dnsName;
-      this.remote.tailscale.serveUrl = params.enabled && params.tailscaleServe && dns ? `https://${dns}:8443` : null;
-      this.remote.externalUrl = params.enabled && params.externalUrl ? new URL(params.externalUrl).origin : null;
-      const lanAddress = params.lanAddress ?? this.remote.lanInterfaces[0]?.address ?? "192.168.1.23";
-      this.remote.lanUrl = params.enabled && params.lan ? `http://${lanAddress}:${this.remote.port}` : null;
-      this.remote.resumeError = null;
-      this.remote.pairingExpiresAt = null;
-      this.emit({ event: "remote.updated", data: { status: this.remote } });
-      return this.remote;
-    },
-    "remote.createPairing": (params) => {
-      this.desktopOnly();
-      const code = params.manageHost ? "503bb4019a2c7e18" : "503bb401";
-      const address = this.remote.externalUrl ?? this.remote.tailscale.serveUrl ?? this.remote.lanUrl;
-      this.remote.pairingExpiresAt = Date.now() + 10 * 60_000;
-      this.emit({ event: "remote.updated", data: { status: this.remote } });
-      return { code, manageHost: !!params.manageHost, url: address ? `${address}/#pair=${code}` : null, expiresAt: this.remote.pairingExpiresAt };
-    },
-    "remote.revokeDevice": (params) => {
-      this.remote.devices = this.remote.devices.filter((d) => d.id !== params.deviceId);
-      this.emit({ event: "remote.updated", data: { status: this.remote } });
-      return this.remote;
-    },
-    "voice.status": () => this.voiceStatus(),
-    "voice.install": (params) => {
-      this.desktopOnly();
-      this.voiceInstalled.add(params.modelId ?? this.settings.voice.modelId ?? "sense-voice");
-      return this.voiceStatus();
-    },
-    "voice.uninstall": (params) => {
-      this.desktopOnly();
-      if (params.modelId) this.voiceInstalled.delete(params.modelId);
-      else this.voiceInstalled.clear();
-      return this.voiceStatus();
-    },
-    "voice.transcribe": () => ({ text: "Mock voice transcript", durationMs: 120 }),
-    "voice.cleanup": (params) => ({ text: params.text, changed: false }),
-    "voice.warmup": () => ({}),
     "storage.status": () => this.storageStatus(),
     "storage.set": (params) => this.setStorage(params),
     "storage.clearDiagnostics": () => {
-      this.desktopOnly();
       this.diagnosticsCleared = true;
       return this.storageStatus();
     },
@@ -1068,16 +912,9 @@ export class MockTransport implements Transport {
 export const mockAuth: AuthApi = {
   async session() {
     await sleep(10);
-    if (new URLSearchParams(location.search).has("pair")) return null;
     return { authenticated: true, remoteClient: false };
   },
   async local() {
     return { ok: true };
-  },
-  async pair(code) {
-    await sleep(500);
-    return code.replace(/[^a-z0-9]/gi, "").toUpperCase() === "K7M4QX"
-      ? { ok: true }
-      : { ok: false, message: "That code is not valid or has expired." };
   },
 };

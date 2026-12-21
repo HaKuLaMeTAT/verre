@@ -3197,7 +3197,7 @@ mod tests {
             "nothing started to read"
         );
 
-        let window = core.presence_join("local");
+        let window = core.presence_join();
         core.set_presence(window.id(), true);
         // The window's heartbeat keeps it counted as on screen.
         let on_screen = |seconds: u64| {

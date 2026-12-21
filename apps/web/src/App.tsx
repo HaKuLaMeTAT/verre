@@ -1,15 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { authApi } from "~/api/client";
 import { htmlLangTag, useDisplayLang, useT } from "~/i18n";
-import { PairingPage } from "./components/PairingPage";
 import { Shell } from "./components/Shell";
 import { TooltipProvider } from "./components/ui/overlay";
 import { Spinner } from "./components/ui/primitives";
 import { startSync, useStore } from "./state/store";
 
-type AuthState = "checking" | "ok" | "pair" | "error";
+type AuthState = "checking" | "ok" | "error";
 
-export function App({ pairingCode, localToken }: { pairingCode: string; localToken: string | null }) {
+export function App({ localToken }: { localToken: string | null }) {
   const t = useT();
   const displayLang = useDisplayLang();
   const [auth, setAuth] = useState<AuthState>("checking");
@@ -31,7 +30,7 @@ export function App({ pairingCode, localToken }: { pairingCode: string; localTok
         await api.local(bootstrap.current);
         bootstrap.current = null;
       }
-      setAuth(await api.session() ? "ok" : "pair");
+      setAuth(await api.session() ? "ok" : "error");
     } catch {
       setAuth("error");
     } finally {
@@ -51,9 +50,7 @@ export function App({ pairingCode, localToken }: { pairingCode: string; localTok
         <Spinner className="text-muted-foreground" />
       </div>
     );
-  if (auth === "pair") return <PairingPage initialCode={pairingCode} onPaired={() => setAuth("ok")} />;
-  if (authLost) return <PairingPage onPaired={() => location.reload()} />;
-  if (auth === "error")
+  if (auth === "error" || authLost)
     return (
       <div className="flex h-dvh flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
         {t("conn.lost")}

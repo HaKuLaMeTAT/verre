@@ -13,7 +13,7 @@ use std::{
     net::SocketAddr,
     path::Path,
     sync::{atomic::Ordering, Arc},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use fixtures::Fake;
@@ -51,10 +51,6 @@ fn main() {
     #[cfg(feature = "claude")]
     if std::env::args().nth(1).as_deref() == Some("-p") {
         claude::fake();
-        return;
-    }
-    if let Some(port) = std::env::var_os("VERRE_TEST_TAILSCALE_PORT") {
-        fake_tailscale(port.to_str().unwrap());
         return;
     }
     let temp = tempfile::tempdir().unwrap();
@@ -135,15 +131,6 @@ fn main() {
     fs::write(path.join(".claude/fake-transcript"), transcript).unwrap();
     let fake_bin = path.join("bin");
     fs::create_dir(&fake_bin).unwrap();
-    let exe = if cfg!(windows) {
-        "tailscale.exe"
-    } else {
-        "tailscale"
-    };
-    fs::copy(std::env::current_exe().unwrap(), fake_bin.join(exe)).unwrap();
-    let marker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let marker_port = marker.local_addr().unwrap().port();
-    drop(marker);
     let before = tree(path);
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -156,7 +143,7 @@ fn main() {
             }
             tokio::time::timeout(
                 Duration::from_secs(30),
-                exercise(path, &cwd, &fake_bin, marker_port),
+            exercise(path, &cwd, &fake_bin),
             )
             .await
             .unwrap();
@@ -219,47 +206,7 @@ async fn browser_fixture(path: &Path, cwd: &Path) {
         .unwrap();
 }
 
-fn fake_tailscale(port: &str) {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    let args: Vec<_> = args.iter().map(String::as_str).collect();
-    let marker = format!("127.0.0.1:{port}");
-    match args.as_slice() {
-        ["status", "--json"] => println!(
-            "{}",
-            json!({"BackendState": "Running", "Self": {"DNSName": "verre.example.test."}, "CurrentTailnet": {"MagicDNSEnabled": true}, "CertDomains": ["verre.example.test"]})
-        ),
-        ["serve", "status", "--json"] => {
-            let existing = json!({"TCP":{"443":{"HTTPS":true}}});
-            if let Ok(mut connection) = std::net::TcpStream::connect(marker) {
-                use std::io::Read;
-                let mut target = String::new();
-                connection.read_to_string(&mut target).unwrap();
-                let mut status = existing;
-                status["Foreground"] = json!({"verre":{
-                    "TCP":{"8443":{"HTTPS":true}},
-                    "Web":{(REMOTE_HOST):{"Handlers":{"/":{"Proxy":target}}}}
-                }});
-                println!("{status}");
-            } else {
-                println!("{existing}");
-            }
-        }
-        ["serve", "--https=8443", target] => {
-            let stop = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
-                .join(".verre/stop-serve-fixture");
-            let signal = std::net::TcpListener::bind(marker).unwrap();
-            for mut connection in signal.incoming().flatten() {
-                if fs::remove_file(&stop).is_ok() {
-                    return;
-                }
-                connection.write_all(target.as_bytes()).unwrap();
-            }
-        }
-        _ => panic!("Unexpected fake Tailscale invocation: {args:?}"),
-    }
-}
-
-async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
+async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path) {
     fs::create_dir(path.join(".verre")).unwrap();
     fs::write(
         path.join(".verre/config.json"),
@@ -322,18 +269,8 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     assert_eq!(core.threads(Default::default()).unwrap().threads.len(), 2);
     core.refresh_history().await;
     assert_eq!(fake.reads.load(Ordering::Relaxed), 6);
-    let paths = std::env::var_os("PATH").unwrap_or_default();
-    std::env::set_var(
-        "PATH",
-        std::env::join_paths(
-            std::iter::once(fake_bin.to_owned()).chain(std::env::split_paths(&paths)),
-        )
-        .unwrap(),
-    );
-    std::env::set_var("VERRE_TEST_TAILSCALE_PORT", marker_port.to_string());
     let navigator = core.clone();
     let server = Server::bind(core, Some(0)).await.unwrap();
-    std::env::set_var("PATH", paths);
     let addr = server.address();
     assert_eq!(addr.ip().to_string(), "127.0.0.1");
     assert_eq!(
@@ -476,153 +413,26 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
             .status,
         403
     );
-    let before = first.call("remote.status", json!({})).await;
-    assert_eq!(before["enabled"], false);
-    assert_eq!(before["tailscale"]["running"], true);
-    assert_eq!(before["tailscale"]["httpsReady"], true);
-    let settings = json!({"enabled": true, "tailscaleServe": true});
-    let enabled = first.call("remote.set", settings.clone()).await;
-    assert_eq!(enabled["tailscale"]["serveUrl"], REMOTE_ORIGIN);
-    assert_eq!(
-        http(addr, "GET", "/api/health", &remote_headers, None)
-            .await
-            .status,
-        200
-    );
-    assert_eq!(
-        http(
-            addr,
-            "GET",
-            "/api/health",
-            &[
-                ("Host", REMOTE_HOST),
-                ("Origin", "http://verre.example.test:8443")
-            ],
-            None
-        )
-        .await
-        .status,
-        403
-    );
-    let mut wrong_host = Client::connect(addr, &session, REMOTE_ORIGIN).await;
-    assert_eq!(
-        wrong_host.request("app.hello", hello()).await["error"]["code"],
-        "unauthorized"
-    );
-    let pairing = first.call("remote.createPairing", json!({})).await;
-    assert_eq!(
-        pairing["url"],
-        format!(
-            "{REMOTE_ORIGIN}/#pair={}",
-            pairing["code"].as_str().unwrap()
-        )
-    );
-    let pair = json!({"code": pairing["code"], "deviceName": "Test device"});
-    let paired = http(
-        addr,
-        "POST",
-        "/api/auth/pair",
-        &remote_headers,
-        Some(pair.clone()),
-    )
-    .await;
-    assert_eq!(paired.status, 200);
-    let paired_session = paired.body["session"].as_str().unwrap();
-    let token = paired_session.split_once('.').unwrap().1;
-    let persisted = fs::read_to_string(path.join(".verre/state.json")).unwrap();
-    assert!(!persisted.contains(token));
-    assert!(persisted.contains("sha256:"));
-    assert_eq!(
-        http(
-            addr,
-            "POST",
-            "/api/auth/pair",
-            &remote_headers,
-            Some(pair.clone())
-        )
-        .await
-        .status,
-        401
-    );
-    let mut remote = Client::connect(addr, paired_session, REMOTE_ORIGIN).await;
-    assert_eq!(
-        remote.call("app.hello", hello()).await["remoteClient"],
-        true
-    );
+    for method in [
+        "remote.status", "remote.set", "remote.createPairing", "remote.revokeDevice",
+        "voice.status", "voice.transcribe", "push.status", "app.checkUpdate", "app.installUpdate",
+    ] {
+        assert_eq!(first.request(method, json!({})).await["error"]["code"], "not_found", "{method}");
+    }
     let local_settings = first.call("settings.get", json!({})).await;
-    let remote_settings = remote.call("settings.get", json!({})).await;
-    assert_eq!(
-        local_settings["agents"]["fake"]["env"]["CUSTOM"],
-        "local-value"
-    );
-    assert_eq!(remote_settings["agents"]["fake"]["env"]["CUSTOM"], "***");
-    assert_eq!(
-        remote_settings["customAcpAgents"][0]["env"]["CUSTOM"],
-        "***"
-    );
-    assert_eq!(
-        remote_settings["agents"]["fake"]["extraArgs"],
-        json!(["--fixture"])
-    );
+    assert_eq!(local_settings["agents"]["fake"]["env"]["CUSTOM"], "local-value");
+    for key in ["voice", "customAcpAgents", "remoteResume"] {
+        assert!(local_settings.get(key).is_none());
+    }
+    assert_eq!(http(addr, "POST", "/api/auth/pair", &[], Some(json!({}))).await.status, 404);
+    assert_eq!(socket_error(addr, REMOTE_ORIGIN).await, 403);
     first
         .call("prefs.set", json!({"prefs": {"theme": "dark"}}))
-        .await;
-    assert!(remote.call("prefs.get", json!({})).await["prefs"].is_null());
-    remote
-        .call("prefs.set", json!({"prefs": {"theme": "light"}}))
         .await;
     assert_eq!(
         second.call("prefs.get", json!({})).await["prefs"]["theme"],
         "dark"
     );
-    let devices = remote.call("remote.status", json!({})).await;
-    assert_eq!(devices["devices"][0]["current"], true);
-    assert_eq!(
-        remote.call("threads.list", json!({})).await["threads"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
-    for (method, params) in [
-        ("remote.set", settings.clone()),
-        ("remote.createPairing", json!({})),
-        ("settings.update", json!({"patch": {}})),
-        ("fs.list", json!({"path": path})),
-        ("fs.find", json!({"cwd": path, "query": "sentinel"})),
-        ("agents.mentions", json!({"agentId": "fake", "cwd": path})),
-        ("workspace.gitStatus", json!({"cwd": path})),
-        ("workspace.worktrees", json!({"cwd": path})),
-        (
-            "workspace.readFile",
-            json!({"cwd": path, "path": "file.rs"}),
-        ),
-        (
-            "workspace.readFile",
-            json!({"cwd": "", "path": cwd.join("file.rs")}),
-        ),
-        (
-            "workspace.gitDiff",
-            json!({"cwd": path, "path": "sentinel"}),
-        ),
-        (
-            "workspace.openExternal",
-            json!({"cwd": cwd, "target": "folder"}),
-        ),
-        ("app.notify", json!({"title": "Test", "body": "Test"})),
-        ("agents.options", json!({"agentId": "fake", "cwd": path})),
-        ("agents.authenticate", json!({})),
-        ("projects.add", json!({"path": cwd})),
-        (
-            "threads.start",
-            json!({"agentId": "fake", "cwd": path, "content": [], "options": {}}),
-        ),
-    ] {
-        assert_eq!(
-            remote.request(method, params).await["error"]["code"],
-            "unauthorized"
-        );
-    }
     let encode_q = |text: &str| -> String {
         text.bytes()
             .map(|b| match b {
@@ -640,13 +450,9 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         encode_q(&cwd.to_string_lossy())
     );
     assert_eq!(http(addr, "GET", &pdf_query, &[], None).await.status, 401);
-    let remote_auth = format!("Bearer {paired_session}");
-    let remote_pdf_headers = [
-        ("Host", REMOTE_HOST),
-        ("Origin", REMOTE_ORIGIN),
-        ("Authorization", remote_auth.as_str()),
-    ];
-    let pdf_reply = http(addr, "GET", &pdf_query, &remote_pdf_headers, None).await;
+    let authorization = format!("Bearer {session}");
+    let pdf_headers = [("Authorization", authorization.as_str())];
+    let pdf_reply = http(addr, "GET", &pdf_query, &pdf_headers, None).await;
     assert_eq!(pdf_reply.status, 200);
     assert!(pdf_reply
         .headers
@@ -658,20 +464,10 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         encode_q(&cwd.to_string_lossy())
     );
     assert_eq!(
-        http(addr, "GET", &bad_pdf_query, &remote_pdf_headers, None)
+        http(addr, "GET", &bad_pdf_query, &pdf_headers, None)
             .await
             .status,
         400
-    );
-    let outside_pdf_query = format!(
-        "/api/workspace/file?cwd={}&path=guide.pdf",
-        encode_q(&path.to_string_lossy())
-    );
-    assert_eq!(
-        http(addr, "GET", &outside_pdf_query, &remote_pdf_headers, None)
-            .await
-            .status,
-        403
     );
     fs::remove_file(cwd.join("guide.pdf")).unwrap();
     let spare = path.join("spare-project");
@@ -690,192 +486,29 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         .take_event(|frame| frame["event"] == "app.navigate")
         .await;
     assert_eq!(navigated["data"]["threadId"], "fake:clicked");
-    // Events arrive in order, so the remote device has passed the navigation once it sees the project.
-    remote
-        .take_event(|frame| frame["event"] == "projects.updated" && listed(&frame["data"]))
-        .await;
-    assert!(!remote
-        .events
-        .iter()
-        .any(|frame| frame["event"] == "app.navigate"));
     assert!(listed(&first.call("projects.list", json!({})).await));
-    remote.call("projects.remove", json!({"path": added})).await;
+    first.call("projects.remove", json!({"path": added})).await;
     assert!(!listed(&first.call("projects.list", json!({})).await));
     fs::remove_dir(&spare).unwrap();
-    assert!(remote.call("fs.list", json!({"path": cwd})).await["parent"].is_null());
     assert_eq!(
-        remote
+        first
             .call("workspace.readFile", json!({"cwd": cwd, "path": "file.rs"}))
             .await,
         json!({"path": "file.rs", "resolvedPath": "file.rs", "sizeBytes": 8,
             "content": {"kind": "text", "text": "sentinel", "language": "rust", "truncated": false}})
     );
     assert_eq!(
-        remote
-            .request(
-                "workspace.readFile",
-                json!({"cwd": cwd, "path": cwd.join("file.rs")})
-            )
-            .await["error"]["code"],
-        "bad_request"
-    );
-    assert_eq!(
-        remote
+        first
             .call("workspace.worktrees", json!({"cwd": cwd}))
             .await,
         json!({"isRepo": false, "mainRoot": null, "worktrees": []})
     );
     assert_eq!(
-        remote
+        first
             .call("agents.options", json!({"agentId": "fake", "cwd": cwd}))
             .await["needsSession"],
         false
     );
-    first
-        .call(
-            "remote.revokeDevice",
-            json!({"deviceId": devices["devices"][0]["id"]}),
-        )
-        .await;
-    remote.wait_closed().await;
-    let mut revoked = Client::connect(addr, paired_session, REMOTE_ORIGIN).await;
-    assert_eq!(
-        revoked.request("app.hello", hello()).await["error"]["code"],
-        "unauthorized"
-    );
-    for _ in 0..8 {
-        assert_eq!(
-            http(
-                addr,
-                "POST",
-                "/api/auth/pair",
-                &remote_headers,
-                Some(pair.clone())
-            )
-            .await
-            .status,
-            401
-        );
-    }
-    assert_eq!(
-        http(
-            addr,
-            "POST",
-            "/api/auth/pair",
-            &remote_headers,
-            Some(pair.clone())
-        )
-        .await
-        .status,
-        429
-    );
-    let other_peer = [
-        remote_headers[0],
-        remote_headers[1],
-        ("X-Forwarded-For", "100.64.0.5"),
-    ];
-    assert_eq!(
-        http(addr, "POST", "/api/auth/pair", &other_peer, Some(pair))
-            .await
-            .status,
-        401
-    );
-    let replacement = first.call("remote.createPairing", json!({})).await;
-    let replacement_device = http(
-        addr,
-        "POST",
-        "/api/auth/pair",
-        &remote_headers,
-        Some(json!({"code": replacement["code"], "deviceName": "Replacement"})),
-    )
-    .await;
-    assert_eq!(replacement_device.status, 200);
-    let replacement_session = replacement_device.body["session"].as_str().unwrap();
-    let replacement_id = replacement_session.split_once('.').unwrap().0;
-    let mut replacement_client = Client::connect(addr, replacement_session, REMOTE_ORIGIN).await;
-    replacement_client.call("app.hello", hello()).await;
-    let interrupted_code = first.call("remote.createPairing", json!({})).await;
-    let stop_serve = path.join(".verre/stop-serve-fixture");
-    fs::write(&stop_serve, []).unwrap();
-    drop(
-        TcpStream::connect(("127.0.0.1", marker_port))
-            .await
-            .unwrap(),
-    );
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while stop_serve.exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the fake Serve process receives the stop signal");
-    replacement_client.wait_closed().await;
-    let disabled = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            let event = second.recv().await;
-            let status = &event["data"]["status"];
-            if event["event"] == "remote.updated" && status["enabled"] == false {
-                break status.clone();
-            }
-        }
-    })
-    .await
-    .expect("desktop receives remote status after the Serve process exits");
-    assert!(disabled["tailscale"]["serveUrl"].is_null());
-    assert_eq!(disabled["devices"][0]["id"], replacement_id);
-    assert_eq!(socket_error(addr, REMOTE_ORIGIN).await, 403);
-    let restarted = first.call("remote.set", settings.clone()).await;
-    assert!(restarted["pairingExpiresAt"].is_null());
-    assert_eq!(
-        http(
-            addr,
-            "POST",
-            "/api/auth/pair",
-            &remote_headers,
-            Some(json!({
-                "code": interrupted_code["code"], "deviceName": "Interrupted"
-            }))
-        )
-        .await
-        .status,
-        401
-    );
-    let mut replacement_client = Client::connect(addr, replacement_session, REMOTE_ORIGIN).await;
-    assert_eq!(
-        replacement_client.call("app.hello", hello()).await["remoteClient"],
-        true
-    );
-    let status = replacement_client
-        .call("remote.revokeDevice", json!({"deviceId": replacement_id}))
-        .await;
-    assert_eq!(status["devices"], json!([]));
-    let close = tokio::time::timeout(Duration::from_secs(2), replacement_client.socket.next())
-        .await
-        .unwrap();
-    assert!(matches!(close, Some(Ok(Message::Close(_)))));
-    let disabled = first
-        .call(
-            "remote.set",
-            json!({"enabled": false, "tailscaleServe": true}),
-        )
-        .await;
-    assert_eq!(disabled, before);
-    let marker = format!("127.0.0.1:{marker_port}");
-    assert!(std::net::TcpStream::connect(&marker).is_err());
-    let occupied = std::net::TcpListener::bind(&marker).unwrap();
-    let occupier = std::thread::spawn(move || {
-        let (mut socket, _) = occupied.accept().unwrap();
-        socket.write_all(b"http://127.0.0.1:1").unwrap();
-    });
-    assert_eq!(
-        first.request("remote.set", settings.clone()).await["error"]["code"],
-        "bad_request"
-    );
-    occupier.join().unwrap();
-    assert_eq!(first.call("remote.status", json!({})).await, before);
-    first.call("remote.set", settings).await;
-    exercise_external_proxy(addr, &mut first, &session).await;
-    exercise_lan(addr, &mut first, path, marker_port).await;
 
     let content = json!([{"type": "text", "text": "  Exact \r\nテキスト \"\u{1f30d}\"\n"}, {"type": "file", "path": "file.rs", "name": null}]);
     let start =
@@ -1491,34 +1124,9 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         )
         .await;
     assert_eq!(settings["idleReleaseMinutes"], 0);
-    assert_eq!(settings["remoteResume"], true);
-
-    let proxy_origin = "https://restart.example.test";
-    first
-        .call(
-            "remote.set",
-            json!({"enabled": true, "externalUrl": proxy_origin}),
-        )
-        .await;
-    let pairing = first.call("remote.createPairing", json!({})).await;
-    let pairing_headers = [("Host", "restart.example.test"), ("Origin", proxy_origin)];
-    let paired_before_restart = http(
-        addr,
-        "POST",
-        "/api/auth/pair",
-        &pairing_headers,
-        Some(json!({"code": pairing["code"], "deviceName": "Before restart"})),
-    )
-    .await;
-    assert_eq!(paired_before_restart.status, 200);
-    let retained_session = paired_before_restart.body["session"].as_str().unwrap();
-    let mut paired = Client::connect(addr, retained_session, proxy_origin).await;
-    paired.call("app.hello", hello()).await;
-    drop(paired);
-
+    assert!(settings.get("remoteResume").is_none());
     stop.send(()).unwrap();
     serving.await.unwrap().unwrap();
-    assert!(std::net::TcpStream::connect(&marker).is_err());
     let home = reopen_home().await;
     assert_eq!(home.settings().idle_release_minutes, 0);
     assert_eq!(home.local_token(), local_token);
@@ -1544,24 +1152,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     )
     .await;
     resumed.call("app.hello", hello()).await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while resumed.call("remote.status", json!({})).await["externalUrl"] != proxy_origin {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("Remote access did not resume at launch");
-    let mut retained = Client::connect(restarted_addr, retained_session, proxy_origin).await;
-    assert_eq!(
-        retained.call("app.hello", hello()).await["remoteClient"],
-        true
-    );
-    let mut revoked_before_restart =
-        Client::connect(restarted_addr, replacement_session, proxy_origin).await;
-    assert_eq!(
-        revoked_before_restart.request("app.hello", hello()).await["error"]["code"],
-        "unauthorized"
-    );
+    assert_eq!(socket_error(restarted_addr, REMOTE_ORIGIN).await, 403);
     let prompt_count = fake.prompts.lock().unwrap().len();
     assert_eq!(
         resumed.request("threads.start", recovery).await["error"]["code"],
@@ -1615,10 +1206,6 @@ impl Client {
     async fn recv(&mut self) -> Value {
         let frame = self.socket.next().await.unwrap().unwrap();
         serde_json::from_str(frame.to_text().unwrap()).unwrap()
-    }
-
-    async fn wait_closed(&mut self) {
-        self.wait_closed_within(Duration::from_secs(2)).await;
     }
 
     async fn wait_closed_within(&mut self, timeout: Duration) {
@@ -1723,201 +1310,6 @@ impl Client {
     }
 }
 
-async fn exercise_external_proxy(addr: SocketAddr, desktop: &mut Client, local_session: &str) {
-    let origin = "https://proxy.example.test";
-    let host = "proxy.example.test";
-    let headers = [("Host", host), ("Origin", origin)];
-    for invalid in [
-        "http://proxy.example.test",
-        "https://proxy.example.test/subpath",
-        "https://proxy.example.test/#fragment",
-        "https://proxy.example.test/?query",
-        "https://user:password@proxy.example.test",
-        "https://localhost.",
-        "https://127.1",
-        "https://[::ffff:127.0.0.1]",
-    ] {
-        let params = json!({"enabled": true, "externalUrl": invalid});
-        assert_eq!(
-            desktop.request("remote.set", params).await["error"]["code"],
-            "bad_request",
-            "{invalid}"
-        );
-    }
-    assert_eq!(
-        desktop.call("remote.status", json!({})).await["tailscale"]["serveUrl"],
-        REMOTE_ORIGIN
-    );
-    let previous = desktop.call("remote.createPairing", json!({})).await;
-    let status = desktop
-        .call(
-            "remote.set",
-            json!({"enabled": true, "externalUrl": "https://PROXY.example.test:443/"}),
-        )
-        .await;
-    assert_eq!(status["externalUrl"], origin);
-    assert!(status["tailscale"]["serveUrl"].is_null());
-    assert!(status["pairingExpiresAt"].is_null());
-    assert_eq!(socket_error(addr, REMOTE_ORIGIN).await, 403);
-    assert_eq!(
-        socket_error(addr, "https://proxy.example.test:8443").await,
-        403
-    );
-    assert_eq!(
-        http(
-            addr,
-            "GET",
-            "/api/health",
-            &[("Host", host), ("Origin", "https://elsewhere.example.test")],
-            None
-        )
-        .await
-        .status,
-        403
-    );
-    assert_eq!(
-        http(
-            addr,
-            "POST",
-            "/api/auth/pair",
-            &headers,
-            Some(json!({"code": previous["code"], "deviceName": "Old"}))
-        )
-        .await
-        .status,
-        401
-    );
-    assert_eq!(
-        http(
-            addr,
-            "POST",
-            "/api/auth/local",
-            &headers,
-            Some(json!({"token": "unused"}))
-        )
-        .await
-        .status,
-        403
-    );
-    let mut wrong = Client::connect(addr, local_session, origin).await;
-    assert_eq!(
-        wrong.request("app.hello", hello()).await["error"]["code"],
-        "unauthorized"
-    );
-    drop(wrong);
-    let pairing = desktop.call("remote.createPairing", json!({})).await;
-    let code = pairing["code"].as_str().unwrap();
-    assert_eq!(pairing["url"], format!("{origin}/#pair={code}"));
-    assert_eq!(
-        desktop.call("remote.status", json!({})).await["pairingExpiresAt"],
-        pairing["expiresAt"]
-    );
-    assert_eq!(
-        http(
-            addr,
-            "POST",
-            "/api/auth/pair",
-            &headers,
-            Some(json!({"code": code, "deviceName": "Proxy device", "proposedSession": "invalid"})),
-        )
-        .await
-        .status,
-        400
-    );
-    let proposed = format!("{}.{}", "a".repeat(32), "b".repeat(64));
-    let device = json!({"code": code, "deviceName": "Proxy device", "proposedSession": proposed});
-    let paired = http(
-        addr,
-        "POST",
-        "/api/auth/pair",
-        &headers,
-        Some(device.clone()),
-    )
-    .await;
-    assert_eq!(paired.status, 200);
-    assert_eq!(paired.body["session"], proposed);
-    let recovered = http(
-        addr,
-        "POST",
-        "/api/auth/pair",
-        &headers,
-        Some(device.clone()),
-    )
-    .await;
-    assert_eq!(recovered.status, 200);
-    assert_eq!(recovered.body, paired.body);
-    let mut wrong_token = device.clone();
-    wrong_token["proposedSession"] = json!(format!("{}.{}", "a".repeat(32), "c".repeat(64)));
-    assert_eq!(
-        http(addr, "POST", "/api/auth/pair", &headers, Some(wrong_token))
-            .await
-            .status,
-        401
-    );
-    let pending = desktop.call("remote.status", json!({})).await;
-    assert_eq!(pending["devices"].as_array().unwrap().len(), 1);
-    assert!(pending["pairingExpiresAt"].is_null());
-    assert!(pending["devices"][0]["lastSeenAt"].is_null());
-    let session = paired.body["session"].as_str().unwrap();
-    let mut remote = Client::connect(addr, session, origin).await;
-    assert_eq!(
-        remote.call("app.hello", hello()).await["remoteClient"],
-        true
-    );
-    let status = remote.call("remote.status", json!({})).await;
-    assert_eq!(status["devices"].as_array().unwrap().len(), 1);
-    assert_eq!(status["devices"][0]["current"], true);
-    let connected = status["devices"][0]["lastSeenAt"].as_i64().unwrap();
-    assert!(connected >= status["devices"][0]["createdAt"].as_i64().unwrap());
-    desktop
-        .call(
-            "remote.set",
-            json!({"enabled": true, "externalUrl": "https://second.example.test:8443"}),
-        )
-        .await;
-    remote.wait_closed().await;
-    assert_eq!(socket_error(addr, origin).await, 403);
-    let next_tick = UNIX_EPOCH + Duration::from_millis(connected as u64 + 1);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while SystemTime::now() < next_tick {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("Wall clock did not advance past the first connection");
-    let mut remote = Client::connect(addr, session, "https://second.example.test:8443").await;
-    assert_eq!(
-        remote.call("app.hello", hello()).await["remoteClient"],
-        true
-    );
-    let devices = desktop.call("remote.status", json!({})).await;
-    let reconnected = devices["devices"][0]["lastSeenAt"].as_i64().unwrap();
-    assert!(reconnected > connected, "{reconnected} <= {connected}");
-    desktop.call("remote.set", json!({"enabled": false})).await;
-    remote.wait_closed().await;
-    assert_eq!(
-        socket_error(addr, "https://second.example.test:8443").await,
-        403
-    );
-    let id = status["devices"][0]["id"].as_str().unwrap();
-    desktop
-        .call("remote.revokeDevice", json!({"deviceId": id}))
-        .await;
-    desktop
-        .call(
-            "remote.set",
-            json!({"enabled": true, "externalUrl": origin}),
-        )
-        .await;
-    assert_eq!(
-        http(addr, "POST", "/api/auth/pair", &headers, Some(device))
-            .await
-            .status,
-        401
-    );
-    desktop.call("remote.set", json!({"enabled": false})).await;
-}
-
 fn ws_request(
     addr: SocketAddr,
     origin: &str,
@@ -1932,193 +1324,6 @@ fn ws_request(
             .insert("host", HeaderValue::from_str(host).unwrap());
     }
     request
-}
-
-async fn exercise_lan(addr: SocketAddr, desktop: &mut Client, home: &Path, marker_port: u16) {
-    let saved = || -> Value {
-        serde_json::from_slice(&fs::read(home.join(".verre/state.json")).unwrap()).unwrap()
-    };
-    let remembered = || saved()["remote"].clone();
-    assert_eq!(
-        desktop
-            .request(
-                "remote.set",
-                json!({"enabled": true, "lan": true, "tailscaleServe": true})
-            )
-            .await["error"]["code"],
-        "bad_request"
-    );
-    assert_eq!(
-        desktop
-            .request(
-                "remote.set",
-                json!({"enabled": true, "tailscaleServe": true, "lanAddress": "127.0.0.1"})
-            )
-            .await["error"]["code"],
-        "bad_request"
-    );
-    for rejected in ["0.0.0.0", "8.8.8.8", "192.168.99.99", "not-an-ip"] {
-        assert_eq!(
-            desktop
-                .request(
-                    "remote.set",
-                    json!({"enabled": true, "lan": true, "lanAddress": rejected})
-                )
-                .await["error"]["code"],
-            "bad_request",
-            "{rejected}"
-        );
-    }
-    let before_lan = desktop.call("remote.status", json!({})).await;
-    assert_eq!(
-        before_lan["lanInterfaces"],
-        json!([
-            {"name": "Wi-Fi", "address": "127.0.0.1"},
-            {"name": "Tailscale", "address": "100.122.170.93"},
-        ])
-    );
-    let status = desktop
-        .call(
-            "remote.set",
-            json!({"enabled": true, "lan": true, "lanAddress": "127.0.0.1"}),
-        )
-        .await;
-    assert_eq!(status["enabled"], true);
-    assert_eq!(remembered()["lan"], true);
-    assert!(remembered()["lanAddress"].is_null());
-    assert_eq!(saved()["lanAddress"], "127.0.0.1");
-    let origin = status["lanUrl"].as_str().unwrap().to_owned();
-    let lan: SocketAddr = origin.trim_start_matches("http://").parse().unwrap();
-    assert_ne!(lan, addr);
-    let host = lan.to_string();
-    for spoofed in ["localhost", "127.0.0.1", &addr.to_string(), "[::1]"] {
-        let reply = http(lan, "GET", "/api/health", &[("Host", spoofed)], None).await;
-        assert_eq!(reply.status, 403, "{spoofed}");
-    }
-    let headers = [("Host", host.as_str()), ("Origin", origin.as_str())];
-    assert_eq!(
-        http(lan, "GET", "/api/health", &headers, None).await.status,
-        200
-    );
-    let https = format!("https://{host}");
-    assert_eq!(
-        http(
-            lan,
-            "GET",
-            "/api/health",
-            &[("Host", host.as_str()), ("Origin", https.as_str())],
-            None
-        )
-        .await
-        .status,
-        403
-    );
-    assert_eq!(
-        http(
-            lan,
-            "POST",
-            "/api/auth/local",
-            &headers,
-            Some(json!({"token": "unused"}))
-        )
-        .await
-        .status,
-        403
-    );
-    let pairing = desktop.call("remote.createPairing", json!({})).await;
-    let code = pairing["code"].as_str().unwrap();
-    assert_eq!(pairing["url"], format!("{origin}/#pair={code}"));
-    let paired = http(
-        lan,
-        "POST",
-        "/api/auth/pair",
-        &headers,
-        Some(json!({"code": code, "deviceName": "LAN phone"})),
-    )
-    .await;
-    assert_eq!(paired.status, 200);
-    let session = paired.body["session"].as_str().unwrap();
-    let mut phone = Client::connect(lan, session, &origin).await;
-    assert_eq!(phone.call("app.hello", hello()).await["remoteClient"], true);
-    assert_eq!(
-        phone.request("remote.set", json!({"enabled": false})).await["error"]["code"],
-        "unauthorized"
-    );
-    assert_eq!(saved()["lanAddress"], "127.0.0.1");
-
-    let marker = format!("127.0.0.1:{marker_port}");
-    let occupied = std::net::TcpListener::bind(&marker).unwrap();
-    let occupier = std::thread::spawn(move || {
-        let (mut socket, _) = occupied.accept().unwrap();
-        socket.write_all(b"http://127.0.0.1:1").unwrap();
-    });
-    assert_eq!(
-        desktop
-            .request(
-                "remote.set",
-                json!({"enabled": true, "tailscaleServe": true})
-            )
-            .await["error"]["code"],
-        "bad_request"
-    );
-    occupier.join().unwrap();
-    let kept = desktop.call("remote.status", json!({})).await;
-    assert_eq!(kept["lanUrl"], origin.as_str());
-    assert!(kept["tailscale"]["serveUrl"].is_null());
-    assert_eq!(remembered()["lan"], true);
-    let phone_remote = phone.call("remote.status", json!({})).await;
-    assert_eq!(phone_remote["enabled"], true);
-    assert_eq!(
-        phone_remote["lanInterfaces"],
-        json!([]),
-        "Host network interfaces must not be exposed to remote clients"
-    );
-
-    let proxy = "https://lan-proxy.example.test";
-    let switched = desktop
-        .call("remote.set", json!({"enabled": true, "externalUrl": proxy}))
-        .await;
-    assert!(switched["lanUrl"].is_null());
-    assert!(saved()["lanAddress"].is_null());
-    phone.wait_closed().await;
-    assert!(TcpStream::connect(lan).await.is_err());
-    let bearer = format!("Bearer {session}");
-    let over_proxy = [
-        ("Host", "lan-proxy.example.test"),
-        ("Authorization", bearer.as_str()),
-    ];
-    assert_eq!(
-        http(addr, "GET", "/api/auth/session", &over_proxy, None)
-            .await
-            .status,
-        401,
-        "A session paired over the local network must not work through HTTPS"
-    );
-
-    let reopened = desktop
-        .call("remote.set", json!({"enabled": true, "lan": true}))
-        .await;
-    let origin = reopened["lanUrl"].as_str().unwrap().to_owned();
-    let lan: SocketAddr = origin.trim_start_matches("http://").parse().unwrap();
-    let mut phone = Client::connect(lan, session, &origin).await;
-    assert_eq!(phone.call("app.hello", hello()).await["remoteClient"], true);
-    let stopped = desktop.call("remote.set", json!({"enabled": false})).await;
-    assert!(stopped["lanUrl"].is_null());
-    assert!(remembered().is_null());
-    phone.wait_closed().await;
-    assert!(TcpStream::connect(lan).await.is_err());
-    let id = stopped["devices"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|device| device["name"] == "LAN phone")
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    desktop
-        .call("remote.revokeDevice", json!({"deviceId": id}))
-        .await;
 }
 
 async fn socket_error(addr: SocketAddr, origin: &str) -> u16 {

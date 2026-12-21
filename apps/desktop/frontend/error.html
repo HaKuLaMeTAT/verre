@@ -40,15 +40,7 @@
       const STRINGS = {
         en: { heading: "Verre could not start", unknown: "Unknown error" },
         zh: { heading: "Verre 无法启动", unknown: "未知错误" },
-        "zh-Hant": { heading: "Verre 無法啟動", unknown: "未知錯誤" },
-        ja: { heading: "Verre を起動できませんでした", unknown: "不明なエラー" },
-        ko: { heading: "Verre를 시작할 수 없습니다", unknown: "알 수 없는 오류" },
-        es: { heading: "Verre no pudo iniciarse", unknown: "Error desconocido" },
-        de: { heading: "Verre konnte nicht gestartet werden", unknown: "Unbekannter Fehler" },
-        fr: { heading: "Verre n’a pas pu démarrer", unknown: "Erreur inconnue" },
       };
-      const ZH_HANT = new Set(["hant", "tw", "hk", "mo"]);
-      const ZH_HANS = new Set(["hans", "cn", "sg"]);
       function normalizeLang(tag) {
         if (typeof tag !== "string") return null;
         const cleaned = tag.trim().split(/[.@]/, 1)[0]?.toLowerCase().replace(/_/g, "-");
@@ -56,15 +48,7 @@
         const parts = cleaned.split("-").filter(Boolean);
         const base = parts[0];
         if (!base) return null;
-        if (base === "zh") {
-          for (const sub of parts.slice(1)) {
-            if (sub.length === 1) break;
-            if (ZH_HANT.has(sub)) return "zh-Hant";
-            if (ZH_HANS.has(sub)) return "zh";
-          }
-          return "zh";
-        }
-        return base in STRINGS ? base : null;
+        return base === "zh" || base === "en" ? base : null;
       }
       function detectLang() {
         const explicit = normalizeLang(window.__VERRE_LANG__);

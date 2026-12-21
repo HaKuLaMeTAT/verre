@@ -27,7 +27,6 @@ export function SignInMethods({ agent, size = "sm", onDone }: { agent: AgentInfo
   const refreshing = useRef<Promise<boolean> | null>(null);
   const agentId = agent.id;
   const signedIn = agent.auth.state === "ok";
-  const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
 
   useEffect(() => {
     if (signedIn && result) {
@@ -54,13 +53,13 @@ export function SignInMethods({ agent, size = "sm", onDone }: { agent: AgentInfo
   }, [agentId]);
 
   useEffect(() => {
-    if (!result || signedIn || remoteClient) return;
+    if (!result || signedIn) return;
     const checkOnReturn = () => {
       void refresh().catch((error) => toast.error(errorMessage(error)));
     };
     window.addEventListener("focus", checkOnReturn);
     return () => window.removeEventListener("focus", checkOnReturn);
-  }, [result, signedIn, remoteClient, refresh]);
+  }, [result, signedIn, refresh]);
 
   const start = (methodId: string) => {
     setPending(methodId);
@@ -76,25 +75,6 @@ export function SignInMethods({ agent, size = "sm", onDone }: { agent: AgentInfo
       .catch((error) => toast.error(errorMessage(error)))
       .finally(() => setPending(null));
   };
-
-  if (remoteClient) {
-    return (
-      <div className="flex min-w-0 flex-col items-start gap-2">
-        <p className="text-xs text-muted-foreground">{t("remote.signInLocal")}</p>
-        <Button
-          size={size}
-          variant="outline"
-          disabled={checking}
-          onClick={() => void refresh()
-            .then((ok) => { if (ok) onDone?.(); })
-            .catch((error) => toast.error(errorMessage(error)))}
-        >
-          {checking ? <Spinner className="size-3.5" /> : <RefreshCwIcon />}
-          {t("signin.check")}
-        </Button>
-      </div>
-    );
-  }
 
   if (agent.auth.methods.length === 0) {
     const command = terminalSignInCommand(agent);

@@ -56,8 +56,7 @@ impl Registry {
     async fn read_dsh_catalog(&self, home: &Home) -> Option<Catalog> {
         let settings = home.settings();
         let config = settings.agents.get("deepseek");
-        if settings.custom_acp_agents.iter().any(|a| a.id == "deepseek")
-            || config.is_some_and(|c| !c.extra_args.is_empty())
+        if config.is_some_and(|c| !c.extra_args.is_empty())
         {
             return None;
         }

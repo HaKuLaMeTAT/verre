@@ -401,9 +401,9 @@ async function optionalJson<T>(response: Response): Promise<T | null> {
   }
 }
 
-async function keepSession(response: Response, rememberRemote = false) {
+async function keepSession(response: Response) {
   const body = await optionalJson<Partial<AuthSession>>(response);
-  if (body && typeof body.session === "string") setSession(body.session, rememberRemote && body.remoteClient === true);
+  if (body && typeof body.session === "string") setSession(body.session);
   return body;
 }
 
@@ -427,16 +427,6 @@ export const httpAuth: AuthApi = {
       if (!response.ok) return { ok: false };
       const body = await keepSession(response);
       return { ok: true, remoteClient: body?.remoteClient };
-    });
-  },
-  pair(code, deviceName, proposedSession, remember) {
-    return postAuth("/api/auth/pair", { code, deviceName, proposedSession }, async (response) => {
-      if (response.ok) {
-        const body = await keepSession(response, remember);
-        return { ok: typeof body?.session === "string" };
-      }
-      const body = await optionalJson<{ error?: { message?: string }; message?: string }>(response);
-      return { ok: false, status: response.status, message: body?.error?.message ?? body?.message };
     });
   },
 };

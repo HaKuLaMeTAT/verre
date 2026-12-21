@@ -17,12 +17,6 @@ type Dictionary = Record<MessageKey, string>;
 
 const loaders: Record<Exclude<Locale, "en">, () => Promise<Dictionary>> = {
   zh: () => import("./zh").then((m) => m.zh),
-  "zh-Hant": () => import("./zh-Hant").then((m) => m.zhHant),
-  ja: () => import("./ja").then((m) => m.ja),
-  ko: () => import("./ko").then((m) => m.ko),
-  es: () => import("./es").then((m) => m.es),
-  de: () => import("./de").then((m) => m.de),
-  fr: () => import("./fr").then((m) => m.fr),
 };
 
 const loaded: Partial<Record<Locale, Dictionary>> = { en };

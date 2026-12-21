@@ -3,7 +3,6 @@ import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, 
 import { client } from "~/api/client";
 import type { AgentInfo, ConfigOption, ContentBlock, MentionKind, MentionTarget, QueuedMessage, SlashCommand, ThreadUsage } from "~/api/types";
 import { useT } from "~/i18n";
-import { extractContextTerms } from "~/lib/audioRecorder";
 import { basename, formatTokens } from "~/lib/format";
 import { getDesktopChrome, listenFileDrops, pickSystemFiles } from "~/lib/desktopChrome";
 import { sendsMessage } from "~/lib/keyboard";
@@ -16,7 +15,6 @@ import { Menu, MenuItem, MenuItemHint, MenuPopup, MenuTrigger, Popover, PopoverP
 import { Spinner } from "../ui/primitives";
 import { OptionPicker, composerControlClass, isDangerChoice } from "./OptionPicker";
 import { RateLimitBadge, type UsageTone, rateLimitSource, usageChipClass, usageValueClass } from "./RateLimits";
-import { type TranscriptSpan, VoiceButton } from "./VoiceButton";
 import { useComposerFit } from "./composerFit";
 import { unlistedCommand } from "./slashCommand";
 
@@ -266,46 +264,6 @@ export function Composer(props: ComposerProps) {
       else blockInserters.delete(key);
     };
   }, [props.draftKey]);
-
-  const voiceContextTerms = useMemo(
-    () => extractContextTerms(props.cwd, props.agentName),
-    [props.cwd, props.agentName],
-  );
-
-  const insertTranscript = (spoken: string, previous?: TranscriptSpan): TranscriptSpan | null => {
-    const current = useStore.getState().drafts[props.draftKey]?.text ?? "";
-    if (previous) {
-      if (current.slice(previous.start, previous.start + previous.text.length) !== previous.text) {
-        return null;
-      }
-      const next = current.slice(0, previous.start) + spoken + current.slice(previous.start + previous.text.length);
-      setDraft(next);
-      const caret = previous.start + spoken.length;
-      caretRef.current = { draftKey: props.draftKey, start: caret, end: caret };
-      requestAnimationFrame(() => {
-        if (textareaRef.current && document.activeElement === textareaRef.current) {
-          textareaRef.current.setSelectionRange(caret, caret);
-        }
-      });
-      return { start: previous.start, text: spoken };
-    }
-    const { start, end } = caretIn(current);
-    const before = current.slice(0, start);
-    const after = current.slice(end);
-    const needLeadSpace = before.length > 0 && /[A-Za-z0-9.,!?;:]$/.test(before) && /^[A-Za-z0-9]/.test(spoken);
-    const needTrailSpace = after.length > 0 && /[A-Za-z0-9]$/.test(spoken) && /^[A-Za-z0-9]/.test(after);
-    const inserted = `${needLeadSpace ? " " : ""}${spoken}${needTrailSpace ? " " : ""}`;
-    const next = before + inserted + after;
-    setDraft(next);
-    const caret = start + inserted.length;
-    caretRef.current = { draftKey: props.draftKey, start: caret, end: caret };
-    requestAnimationFrame(() => {
-      if (textareaRef.current && document.activeElement === textareaRef.current) {
-        textareaRef.current.setSelectionRange(caret, caret);
-      }
-    });
-    return { start: start + (needLeadSpace ? 1 : 0), text: spoken };
-  };
 
   useLayoutEffect(() => {
     const area = textareaRef.current;
@@ -979,9 +937,6 @@ export function Composer(props: ComposerProps) {
             }}
           />
           <div className="flex shrink-0 items-center gap-1.5">
-            {!props.readOnly && window.isSecureContext ? (
-              <VoiceButton disabled={sending} contextTerms={voiceContextTerms} onTranscript={insertTranscript} />
-            ) : null}
             {showStop ? (
               <Tip label={t("composer.stop")}>
                 <button

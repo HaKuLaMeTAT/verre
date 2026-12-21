@@ -7,7 +7,6 @@ import type {
   PlanEntry,
   Project,
   RawEntry,
-  RemoteStatus,
   Settings,
   SlashCommand,
   ThreadSummary,
@@ -1267,10 +1266,8 @@ export const settings: Settings = {
     codex: { enabled: true, binaryPath: null, extraArgs: [], env: {} },
     claude: { enabled: true, binaryPath: null, extraArgs: [], env: {} },
   },
-  customAcpAgents: [{ id: "goose", name: "Goose", command: "goose", args: ["acp"], env: {} }],
   idleReleaseMinutes: 15,
   closeToTray: true,
-  remoteResume: false,
   port: 47600,
   externalEditor: null,
   autoTitle: false,
@@ -1285,39 +1282,6 @@ export const settings: Settings = {
     badgeScope: "attention",
     badgeClear: "on_thread_open",
   },
-  voice: {
-    modelId: null,
-    language: null,
-    terms: [],
-    developerTerms: true,
-    removeFillers: false,
-    endpointUrl: null,
-    endpointModel: null,
-    cleanupMode: null,
-    cleanupProvider: null,
-    cleanupUrl: null,
-    cleanupModel: null,
-    cleanupInstructions: null,
-  },
-};
-
-export const remote: RemoteStatus = {
-  enabled: true,
-  port: 47600,
-  externalUrl: null,
-  lanUrl: null,
-  lanInterfaces: [
-    { name: "Wi-Fi", address: "192.168.1.23" },
-    { name: "Tailscale", address: "100.100.42.8" },
-    { name: "ZeroTier", address: "10.147.17.5" },
-  ],
-  resumeError: null,
-  pairingExpiresAt: null,
-  tailscale: { installed: true, running: true, dnsName: "verre.example.ts.net", httpsReady: true, serveUrl: "https://verre.example.ts.net:8443" },
-  devices: [
-    { manageHost: false, id: "dev-iphone", name: "Alex's iPhone", createdAt: now - 12 * DAY, lastSeenAt: now - 40 * MIN, current: false },
-    { manageHost: false, id: "dev-ipad", name: "iPad Air", createdAt: now - 30 * DAY, lastSeenAt: now - 4 * DAY, current: false },
-  ],
 };
 
 export const fileTree: Record<string, string[]> = {

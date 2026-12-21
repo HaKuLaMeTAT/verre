@@ -12,9 +12,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use verre_agent_api::{AgentError, Result};
 use verre_proto::{
-    rpc::{
-        AgentOptionsResult, ErrorCode, NotificationMode, RemoteDevice, RemoteSetParams, Settings,
-    },
+    rpc::{AgentOptionsResult, ErrorCode, NotificationMode, Settings},
     RateLimit, RawEntry,
 };
 
@@ -38,16 +36,16 @@ pub struct Home {
 pub(crate) struct State {
     pub local_token: String,
     pub local_session_hashes: Vec<String>,
-    pub devices: BTreeMap<String, Device>,
+    // Retain old installation data for rollback without accepting any paired sessions.
+    pub devices: BTreeMap<String, serde_json::Value>,
     pub threads: BTreeMap<String, ThreadOverlay>,
     pub projects: BTreeMap<String, ProjectOverlay>,
     pub options: BTreeMap<String, AgentOptionsResult>,
     pub prefs: BTreeMap<String, serde_json::Value>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub agents: BTreeMap<String, AgentState>,
-    /// The remote connection started from Settings, kept until the user stops it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub remote: Option<RemoteSetParams>,
+    pub remote: Option<serde_json::Value>,
     /// The address local network access was turned on at, so it resumes only on that network.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lan_address: Option<String>,
@@ -69,9 +67,9 @@ pub(crate) struct Locations {
     /// Chosen quick chat folders that held chats when the location changed again.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub earlier_quick_chats: Vec<PathBuf>,
-    /// A voice folder move that has not finished, so the next start can settle it.
+    // Never resume an interrupted move from an earlier release.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub voice_moving: Option<crate::locations::FolderMove>,
+    pub voice_moving: Option<serde_json::Value>,
 }
 
 impl Locations {
@@ -87,18 +85,6 @@ pub(crate) struct AgentState {
     pub rate_limits: Vec<RateLimit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate_limits_updated_at: Option<i64>,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-pub(crate) struct Device {
-    #[serde(rename = "tokenHash", alias = "secret")]
-    pub token_hash: String,
-    /// Paired over the unencrypted local network, so the session is accepted only there.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub lan: bool,
-    pub details: RemoteDevice,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub push: Option<crate::push::PushSubscription>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -167,7 +153,6 @@ impl Home {
                 if !has_notifications && !settings.notifications_enabled {
                     settings.notifications.mode = NotificationMode::Off;
                 }
-                crate::voice::fold_legacy_terms(&mut settings.voice);
                 settings
             }
             None => {
@@ -178,17 +163,8 @@ impl Home {
         };
         let state_path = root.join("state.json");
         let mut state: State = read(&state_path)?.unwrap_or_default();
-        let mut changed = state.local_token.is_empty();
-        if changed {
+        if state.local_token.is_empty() {
             state.local_token = secret(32)?;
-        }
-        for device in state.devices.values_mut() {
-            if !device.token_hash.starts_with("sha256:") {
-                device.token_hash = device_token_hash(&device.token_hash);
-                changed = true;
-            }
-        }
-        if changed {
             write(&state_path, &state)?;
         }
         Ok(Self {
@@ -278,26 +254,6 @@ impl Home {
         Ok(crate::files::normalize(&actual))
     }
 
-    pub fn voice_root(&self) -> Result<PathBuf> {
-        if let Some(path) = self.read_state(|state| state.locations.voice.clone()) {
-            return Ok(crate::files::normalize(&path));
-        }
-        let path = self.root.join("voice");
-        if path.exists() {
-            let actual = fs::canonicalize(&path).map_err(internal)?;
-            let expected = fs::canonicalize(&self.root)
-                .map_err(internal)?
-                .join("voice");
-            if actual != expected {
-                return Err(internal(
-                    "Verre voice directory redirects outside its location",
-                ));
-            }
-            return Ok(crate::files::normalize(&actual));
-        }
-        Ok(self.default_dir("voice"))
-    }
-
     /// Where a folder of Verre's data goes when the user has not chosen another place.
     pub(crate) fn default_dir(&self, name: &str) -> PathBuf {
         crate::files::normalize(&self.root).join(name)
@@ -362,32 +318,6 @@ impl Home {
             }
             locations.quick_chats = dir;
         })
-    }
-
-    pub(crate) fn set_voice_dir(&self, dir: Option<PathBuf>) -> Result<()> {
-        self.change_state(|state| {
-            state.locations.voice = dir;
-            state.locations.voice_moving = None;
-        })
-    }
-
-    /// Records the voice folder a move put the files in, together with what is left to do.
-    pub(crate) fn commit_voice_move(
-        &self,
-        dir: Option<PathBuf>,
-        left: crate::locations::FolderMove,
-    ) -> Result<()> {
-        self.change_state(|state| {
-            state.locations.voice = dir;
-            state.locations.voice_moving = Some(left);
-        })
-    }
-
-    pub(crate) fn set_voice_moving(
-        &self,
-        moving: Option<crate::locations::FolderMove>,
-    ) -> Result<()> {
-        self.change_state(|state| state.locations.voice_moving = moving)
     }
 
     pub(crate) fn quick_chat_dir(&self, agent: &str, title: &str) -> Result<PathBuf> {
@@ -496,7 +426,6 @@ impl Home {
         merge(&mut value, patch);
         let mut next: Settings = serde_json::from_value(value)
             .map_err(|error| crate::bad_request(format!("Invalid settings: {error}")))?;
-        crate::voice::fold_legacy_terms(&mut next.voice);
         if patched_mode {
             next.notifications_enabled = next.notifications.mode != NotificationMode::Off;
         } else if patched_legacy {
@@ -507,7 +436,17 @@ impl Home {
             }
         }
         let validated = validate(&settings, &next)?;
-        write(&self.root.join("config.json"), &next)?;
+        let path = self.root.join("config.json");
+        let mut saved = serde_json::to_value(&next).map_err(internal)?;
+        // Round-trip retired settings on disk only. Never expose or apply them in R22.
+        if let Some(old) = read::<serde_json::Value>(&path)? {
+            for key in ["remoteResume", "customAcpAgents", "voice"] {
+                if let Some(value) = old.get(key) {
+                    saved[key] = value.clone();
+                }
+            }
+        }
+        write(&path, &saved)?;
         *settings = next.clone();
         Ok((next, validated))
     }
@@ -1012,7 +951,6 @@ fn windows_uninstaller_recognises_everything_in_the_data_directory() {
     home.desktop_recovery(Some(serde_json::json!({}))).unwrap();
     home.log("line");
     home.create_scratch_dir("Quick question").unwrap();
-    fs::create_dir_all(home.voice_root().unwrap()).unwrap();
     let _index = crate::storage::Index::open(&root).unwrap();
     let hooks = include_str!("../../../apps/desktop/src-tauri/windows/hooks.nsh");
     let mut names = Vec::new();
@@ -1033,7 +971,6 @@ fn windows_uninstaller_recognises_everything_in_the_data_directory() {
         "logs",
         "raw",
         "scratch",
-        "voice",
     ] {
         assert!(
             names.iter().any(|name| name == expected),

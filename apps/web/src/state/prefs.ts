@@ -16,22 +16,13 @@ import {
 } from "~/styles/themes";
 
 export type ThemePref = "light" | "dark" | "system";
-export const LOCALES = ["en", "zh", "zh-Hant", "ja", "ko", "es", "de", "fr"] as const;
+export const LOCALES = ["en", "zh"] as const;
 export type Locale = (typeof LOCALES)[number];
 export type LanguagePref = "system" | Locale;
 export const LOCALE_LABELS: Record<Locale, string> = {
   en: "English",
   zh: "简体中文",
-  "zh-Hant": "繁體中文",
-  ja: "日本語",
-  ko: "한국어",
-  es: "Español",
-  de: "Deutsch",
-  fr: "Français",
 };
-
-const ZH_HANT_SUBTAGS = new Set(["hant", "tw", "hk", "mo"]);
-const ZH_HANS_SUBTAGS = new Set(["hans", "cn", "sg"]);
 
 export function normalizeLocale(value: unknown): Locale | null {
   if (typeof value !== "string") return null;
@@ -39,19 +30,7 @@ export function normalizeLocale(value: unknown): Locale | null {
   if (!cleaned) return null;
   const parts = cleaned.split("-").filter(Boolean);
   const base = parts[0];
-  if (!base) return null;
-  if (base === "zh") {
-    for (const sub of parts.slice(1)) {
-      if (sub.length === 1) break;
-      if (ZH_HANT_SUBTAGS.has(sub)) return "zh-Hant";
-      if (ZH_HANS_SUBTAGS.has(sub)) return "zh";
-    }
-    return "zh";
-  }
-  if (base === "en" || base === "ja" || base === "ko" || base === "es" || base === "de" || base === "fr") {
-    return base;
-  }
-  return null;
+  return base === "zh" || base === "en" ? base : null;
 }
 
 export function normalizeLanguagePref(value: unknown): LanguagePref | null {
@@ -155,7 +134,6 @@ export interface PrefsData {
   keybindings?: Record<string, string>;
   sendKey?: SendKeyPref;
   /** Recently opened HTTPS Verre host origins from the desktop app. */
-  recentHosts?: string[];
 }
 
 /** How Enter behaves in the composer. Alt+Enter always starts a new line. */
@@ -318,26 +296,6 @@ function activityDays(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : 14;
 }
 
-function sanitizeRecentHosts(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const entry of value) {
-    if (typeof entry !== "string") continue;
-    try {
-      const url = new URL(entry);
-      if (url.protocol !== "https:" || url.username || url.password || url.href !== `${url.origin}/`) continue;
-      if (seen.has(url.origin)) continue;
-      seen.add(url.origin);
-      out.push(url.origin);
-      if (out.length >= 8) break;
-    } catch {
-      // Ignore malformed stored origins.
-    }
-  }
-  return out;
-}
-
 function customThemes(value: unknown): CustomTheme[] {
   if (!Array.isArray(value)) return [];
   return value.map(sanitizeCustomTheme).filter((theme): theme is CustomTheme => theme !== null);
@@ -372,7 +330,6 @@ interface UiPrefs {
   usageDisplay: UsageDisplay;
   keybindings: Record<string, string>;
   sendKey: SendKeyPref;
-  recentHosts: string[];
   systemDark: boolean;
 }
 
@@ -415,7 +372,6 @@ function derived(prefs: PrefsData): UiPrefs {
     usageDisplay: prefs.usageDisplay === "used" ? "used" : "remaining",
     keybindings: keybindings(prefs.keybindings),
     sendKey: pick(prefs.sendKey, SEND_KEY_PREFS, "enter", null),
-    recentHosts: sanitizeRecentHosts(prefs.recentHosts),
     systemDark: media.matches,
   };
 }
@@ -724,18 +680,6 @@ export function setComposerShowContext(composerShowContext: boolean) {
 export function setUsageDisplay(usageDisplay: UsageDisplay) {
   savePrefs({ usageDisplay });
   usePrefs.setState({ usageDisplay });
-}
-
-export function addRecentHost(origin: string) {
-  const recentHosts = sanitizeRecentHosts([origin, ...usePrefs.getState().recentHosts]);
-  savePrefs({ recentHosts }, true);
-  usePrefs.setState({ recentHosts });
-}
-
-export function removeRecentHost(origin: string) {
-  const recentHosts = usePrefs.getState().recentHosts.filter((host) => host !== origin);
-  savePrefs({ recentHosts }, true);
-  usePrefs.setState({ recentHosts });
 }
 
 function normCwd(cwd: string | null | undefined) {

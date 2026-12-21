@@ -153,7 +153,6 @@ export function CommandPalette() {
   useEffect(() => {
     if (commandsOnly && /[\u4e00-\u9fff]/.test(query)) {
       void ensureLocale("zh");
-      void ensureLocale("zh-Hant");
     }
   }, [commandsOnly, query]);
 

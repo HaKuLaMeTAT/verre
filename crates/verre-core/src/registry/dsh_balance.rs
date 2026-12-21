@@ -25,7 +25,6 @@ impl Core {
         let settings = self.home.settings();
         let config = settings.agents.get("deepseek");
         if config.is_some_and(|c| !c.enabled)
-            || settings.custom_acp_agents.iter().any(|a| a.id == "deepseek")
         {
             return Err(unavailable());
         }

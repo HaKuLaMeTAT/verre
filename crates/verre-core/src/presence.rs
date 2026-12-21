@@ -1,5 +1,4 @@
-//! Which connected clients are on screen. Work that only serves someone looking at the app waits
-//! for one, and push notifications skip a device that is already showing Verre.
+//! Track visible clients so background refreshes can pause while the UI is hidden.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -28,7 +27,6 @@ struct Inner {
 }
 
 struct Client {
-    device: String,
     /// What the client last reported; `None` until it reports, as clients from before
     /// `app.presence` never do.
     visible: Option<bool>,
@@ -40,11 +38,6 @@ impl Client {
     /// On screen as far as background work is concerned: a client that never reported counts.
     fn may_be_on_screen(&self, now: Instant) -> bool {
         self.visible != Some(false) && now - self.heard_at < SILENT_AFTER
-    }
-
-    /// Certainly on screen, so a push to its device would only repeat what it shows.
-    fn on_screen(&self, now: Instant) -> bool {
-        self.visible == Some(true) && now - self.heard_at < SILENT_AFTER
     }
 }
 
@@ -134,16 +127,6 @@ impl Presence {
         })
     }
 
-    pub(crate) fn device_visible(&self, device: &str) -> bool {
-        let now = Instant::now();
-        self.inner
-            .lock()
-            .unwrap()
-            .clients
-            .values()
-            .any(|client| client.device == device && client.on_screen(now))
-    }
-
     /// When a client last came on screen while none was.
     #[cfg(test)]
     pub(crate) fn returned_at(&self) -> Option<Instant> {
@@ -177,7 +160,7 @@ impl Inner {
 }
 
 impl Core {
-    pub(crate) fn presence_join(self: &Arc<Self>, device: &str) -> PresenceGuard {
+    pub(crate) fn presence_join(self: &Arc<Self>) -> PresenceGuard {
         let now = Instant::now();
         let mut inner = self.presence.inner.lock().unwrap();
         let returned = !inner.any_on_screen(now);
@@ -186,7 +169,6 @@ impl Core {
         inner.clients.insert(
             id,
             Client {
-                device: device.to_owned(),
                 visible: None,
                 heard_at: now,
                 open: HashSet::new(),
@@ -222,11 +204,10 @@ impl Core {
 mod tests {
     use super::*;
 
-    fn join(presence: &Presence, id: u64, device: &str) {
+    fn join(presence: &Presence, id: u64) {
         presence.inner.lock().unwrap().clients.insert(
             id,
             Client {
-                device: device.into(),
                 visible: None,
                 heard_at: Instant::now(),
                 open: HashSet::new(),
@@ -235,23 +216,17 @@ mod tests {
     }
 
     #[test]
-    fn tracks_visibility_per_client_and_device() {
+    fn tracks_visibility_per_client() {
         let presence = Presence::default();
-        join(&presence, 1, "local");
-        join(&presence, 2, "phone");
+        join(&presence, 1);
+        join(&presence, 2);
         assert!(presence.any_visible(), "clients that never report count");
-        assert!(
-            !presence.device_visible("phone"),
-            "but never hold back a push"
-        );
         presence.set(1, false);
         assert!(!presence.set(2, false));
         assert!(!presence.any_visible());
         assert!(presence.returned_at().is_none());
         assert!(presence.set(2, true));
         assert!(presence.any_visible());
-        assert!(presence.device_visible("phone"));
-        assert!(!presence.device_visible("local"));
         let returned = presence.returned_at();
         assert!(returned.is_some());
         assert!(
@@ -268,20 +243,15 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_silent_client_stops_counting_until_it_is_heard_again() {
         let presence = Presence::default();
-        join(&presence, 1, "phone");
+        join(&presence, 1);
         presence.set(1, true);
         presence.set_open(1, &["kiro:a".to_owned()]);
         assert!(presence.agent_open("kiro"));
         assert!(!presence.agent_open("codex"));
         tokio::time::advance(SILENT_AFTER).await;
         assert!(!presence.any_visible());
-        assert!(
-            !presence.device_visible("phone"),
-            "its pushes are sent again"
-        );
         assert!(!presence.agent_open("kiro"));
         assert!(presence.heard(1), "hearing from it again is a return");
-        assert!(presence.device_visible("phone"));
         presence.set_open(1, &[]);
         assert!(!presence.agent_open("kiro"));
     }
@@ -289,8 +259,8 @@ mod tests {
     #[test]
     fn a_hidden_client_keeps_open_threads_from_counting() {
         let presence = Presence::default();
-        join(&presence, 1, "local");
-        join(&presence, 2, "phone");
+        join(&presence, 1);
+        join(&presence, 2);
         presence.set(1, false);
         presence.set(2, true);
         presence.set_open(1, &["kiro:a".to_owned()]);

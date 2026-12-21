@@ -1,4 +1,4 @@
-# Build the R3 single-file desktop app on Windows x64
+# Build the R22 desktop app on Windows x64
 
 Run these commands in PowerShell from the repository root. Use the GNU Rust toolchain (tested with Rust 1.100.1), MinGW-w64 gcc and ar, Python 3, Node 24 and pnpm. The web build must finish before Cargo embeds its assets.
 
@@ -12,7 +12,7 @@ $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '16'
 cargo rustc --locked --release -p verre-desktop --bin verre-desktop -- -L "native=$PWD\target\loader-r3"
 ~~~
 
-Quit any existing Verre instance, including the tray app. Copy just `target/release/verre-desktop.exe` into a separate folder and run it there. Keep the filename. Leave `VERRE_WEB_DIR` and `VERRE_DESKTOP_URL` unset to use the embedded UI.
+Quit any existing Verre instance, including the tray app. Copy just `target/release/verre-desktop.exe` into a separate folder and run it there. Keep the filename. The release build always uses the embedded UI. Keep the matching `browser-host` and `computer-host` folders beside the EXE to use the optional desktop tools.
 
 The script packages the Microsoft loader from the locked webview2-com-sys 0.39.1 crate. Update its SDK path when upgrading that dependency. At launch the app caches the loader under `VERRE_HOME` (default `~/.verre`) and compares it with the embedded bytes before loading it. The system WebView2 runtime is still required. App data stays outside the executable.
 

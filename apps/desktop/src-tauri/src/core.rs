@@ -1,6 +1,6 @@
 use std::sync::{Arc, Weak};
 
-use anyhow::{anyhow, Context};
+use anyhow::anyhow;
 use tokio::sync::{broadcast, oneshot, watch};
 use verre_core::{home::Home, registry::Registry, server::Server, Core, WindowTheme};
 use verre_proto::rpc::{BadgeParams, NotifyParams};
@@ -30,13 +30,15 @@ pub struct CoreHandle {
 }
 
 /// Starts the core inside this process and returns its loopback URL.
-/// `VERRE_DESKTOP_URL` points the window at an already running core instead (development).
+/// Debug builds may use a separate local development server.
 pub async fn start() -> anyhow::Result<CoreHandle> {
+    #[cfg(debug_assertions)]
     if let Ok(url) = std::env::var("VERRE_DESKTOP_URL") {
+        use anyhow::Context;
         let parsed = tauri::Url::parse(&url)
             .with_context(|| format!("VERRE_DESKTOP_URL is not a valid URL: {url:?}"))?;
-        if !matches!(parsed.scheme(), "http" | "https") {
-            anyhow::bail!("VERRE_DESKTOP_URL must be an http(s) URL, got {url:?}");
+        if parsed.scheme() != "http" || !matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) {
+            anyhow::bail!("Expected an HTTP loopback development server");
         }
         return Ok(CoreHandle {
             url,

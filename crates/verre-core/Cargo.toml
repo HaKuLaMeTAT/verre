@@ -10,7 +10,7 @@ rust-version.workspace = true
 [features]
 default = []
 claude = ["dep:verre-agent-claude"]
-codex = ["dep:verre-agent-codex", "dep:verre-store-antigravity", "dep:zstd"]
+codex = ["dep:verre-agent-codex", "dep:verre-store-sqlite", "dep:zstd"]
 acp = ["dep:verre-agent-acp", "dep:winreg", "dep:zstd"]
 antigravity-store = ["acp", "dep:verre-store-antigravity"]
 
@@ -33,19 +33,13 @@ verre-agent-acp = { path = "../verre-agent-acp", optional = true }
 verre-agent-claude = { path = "../verre-agent-claude", optional = true }
 verre-agent-codex = { path = "../verre-agent-codex", optional = true }
 verre-proto = { path = "../verre-proto" }
+verre-store-sqlite = { path = "../verre-store-sqlite", optional = true }
 verre-store-antigravity = { path = "../verre-store-antigravity", optional = true }
 zstd = { version = "0.13", default-features = false, optional = true }
 open = "5"
 base64 = "0.22"
 futures-util = "0.3"
-libloading = "0.8"
-tar = "0.4"
-bzip2-rs = "0.1"
-flate2 = "1"
-zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
-reqwest = { version = "0.13", default-features = false, features = ["stream", "multipart", "json", "native-tls"] }
 memchr = "2.8.3"
-ring = "0.17"
 pulldown-cmark = { version = "0.13", default-features = false }
 
 [dev-dependencies]
@@ -62,7 +56,3 @@ winreg = { version = "0.55", optional = true }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"
-
-# A static musl binary cannot load the system OpenSSL, so it carries its own.
-[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
-openssl = { version = "0.10", features = ["vendored"] }

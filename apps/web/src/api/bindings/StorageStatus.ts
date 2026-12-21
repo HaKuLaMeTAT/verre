@@ -2,20 +2,20 @@
 import type { StorageFolder } from "./StorageFolder";
 import type { StoragePart } from "./StoragePart";
 
-export type StorageStatus = { 
+export type StorageStatus = {
 /**
- * The data folder, without the quick chat and voice folders listed below.
+ * The data folder, without the quick chat folders listed below.
  */
-data: StorageFolder, 
+data: StorageFolder,
 /**
  * Where new quick chats get their folders.
  */
-quickChats: StorageFolder, 
+quickChats: StorageFolder,
 /**
  * Every other folder in `AppInfo.quick_chat_dirs`, newest first: quick chats from before
  * the location changed keep running there. A folder may since be empty or gone.
  */
-earlierQuickChats: Array<StorageFolder>, voice: StorageFolder, 
+earlierQuickChats: Array<StorageFolder>,
 /**
  * What `data` is made of, largest first.
  */

@@ -12,7 +12,7 @@ use verre_agent_api::{codex_internal_source, codex_web_source, ItemDraft, Transc
 use verre_proto::{
     ContentBlock, ItemKind, StopReason, ThreadUsage, TokenUsage, ToolContent, ToolStatus,
 };
-use verre_store_antigravity::sqlite::open_readonly;
+use verre_store_sqlite::open_readonly;
 
 use super::*;
 use crate::history::record_mark;

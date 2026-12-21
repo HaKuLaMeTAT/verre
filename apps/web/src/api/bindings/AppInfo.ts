@@ -6,7 +6,7 @@ export type AppInfo = { version: string, protocolVersion: number,
  */
 platform: string, hostname: string, homeDir: string, 
 /**
- * Verre's data folder. Quick chats and voice models may be kept elsewhere (`storage.status`).
+ * Verre's data folder. Quick chats may be kept elsewhere (`storage.status`).
  */
 dataDir: string, 
 /**
