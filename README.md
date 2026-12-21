@@ -1,4 +1,4 @@
-# Verre for Windows · R23
+# Vedex for Windows · R24
 
 [简体中文](docs/readme/README.zh-CN.md) · [Build the single-file EXE](docs/windows-r3.md) · [Upstream Verre v0.7.10](https://github.com/EveningStudy/verre/tree/8ba145ceded18ff0203c31eaa35f4496a03d6038)
 
@@ -6,7 +6,9 @@ This fork changes how you organize projects, edit interrupted prompts and manage
 
 ## Windows fork features
 
-- R23 reads the agent list and disk history without starting unused agents. Selecting DSH starts the ACP handshake in the background while you compose. The first send shares the process. Internal Codex Guardian review cards are hidden.
+- **Moving from Verre.** Exit the old app, including the tray, and run `Vedex.exe` in the same directory. The app keeps the existing `~/.verre` profile, agent identities and optional host directories. Update shortcuts and any login entry pointing to the previous EXE.
+- **Long conversations.** Batch adjacent text fragments and MCP progress from a single call. Tool results, errors and approvals retain their order. The desktop pauses display timers and requests a lower WebView2 memory target while minimized or in the tray. Background work and notifications remain active.
+- **Agent startup.** List agents and disk history without starting unused agents. Selecting DSH starts its ACP handshake while you compose. Separate conversations can reuse the initialized process across projects until idle release or manual disconnect. Internal Codex Guardian review cards are hidden.
 - The app supports English and Simplified Chinese. The available agents are Codex, DeepSeek Harness (DSH), OpenCode and Pi.
 - The desktop UI talks to its embedded service over loopback. R22 removes dictation, device pairing, remote access, custom agents and the upstream updater. Install fork releases manually. Mock data is available only in development or explicit mock builds.
 

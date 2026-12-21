@@ -605,17 +605,6 @@ function applyThreadEvent(threadId: string, event: ThreadEvent) {
         syncMissingChildren(threadId, [event.item]);
       }
       break;
-    case "text_delta": {
-      const items = get().open[threadId]?.items;
-      if (!items) break;
-      const index = items.findLastIndex((item) => item.id === event.itemId);
-      const item = items[index];
-      if (item?.type !== "agent_message" && item?.type !== "reasoning") break;
-      const next = items.slice();
-      next[index] = { ...item, text: item.text + event.delta };
-      patchOpen(threadId, () => ({ items: next }));
-      break;
-    }
     case "summary": {
       const previousChildCount = get().open[threadId]?.summary.childCount ?? get().threads[threadId]?.childCount ?? 0;
       mergeSummaries([event.thread]);
@@ -639,7 +628,57 @@ function applyThreadEvent(threadId: string, event: ThreadEvent) {
   }
 }
 
+// Batch adjacent deltas only. Flush before other events so terminal states,
+// approvals and tool calls always see the complete preceding text.
+let stream: { threadId: string; itemId: string; first: number; parts: string[]; timer: number } | undefined;
+
+function flushStream() {
+  const batch = stream;
+  if (!batch) return;
+  stream = undefined;
+  window.clearTimeout(batch.timer);
+  const { threadId, itemId, first, parts } = batch;
+  const thread = get().open[threadId];
+  const seq = first + parts.length - 1;
+  if (!thread || thread.seq >= seq) return;
+  if (thread.seq + 1 < first) {
+    void actions.openThread(threadId, true);
+    return;
+  }
+  const index = thread.items.findLastIndex((item) => item.id === itemId);
+  const item = thread.items[index];
+  if (item?.type !== "agent_message" && item?.type !== "reasoning") {
+    patchOpen(threadId, () => ({ seq }));
+    return;
+  }
+  // A concurrent snapshot may already contain a prefix of the batch.
+  const text = item.text + parts.slice(thread.seq + 1 - first).join("");
+  const items = thread.items.slice();
+  items[index] = { ...item, text };
+  patchOpen(threadId, () => ({ seq, items }));
+}
+
 function handleEvent(event: ServerEvent) {
+  if (event.event === "thread.event" && event.data.event.type === "text_delta") {
+    const { threadId, seq } = event.data;
+    const { itemId, delta } = event.data.event;
+    if (stream && stream.threadId === threadId && stream.itemId === itemId && seq === stream.first + stream.parts.length) {
+      stream.parts.push(delta);
+      if (stream.parts.length >= 128) flushStream();
+      return;
+    }
+    flushStream();
+    const thread = get().open[threadId];
+    if (!thread || seq <= thread.seq) return;
+    if (seq !== thread.seq + 1) {
+      void actions.openThread(threadId, true);
+      return;
+    }
+    const delay = document.hidden || getDesktopChrome().hidden ? 160 : 32;
+    stream = { threadId, itemId, first: seq, parts: [delta], timer: window.setTimeout(flushStream, delay) };
+    return;
+  }
+  flushStream();
   switch (event.event) {
     case "thread.event": {
       const { threadId, seq } = event.data;
@@ -1059,8 +1098,11 @@ function syncBadge() {
 export function startSync() {
   if (started) return;
   started = true;
-  useStore.subscribe(syncBadge);
   useStore.subscribe((state, previous) => {
+    if (state.threads !== previous.threads || state.unreadCompleted !== previous.unreadCompleted ||
+        state.settings !== previous.settings || state.connection !== previous.connection || state.app !== previous.app) {
+      syncBadge();
+    }
     if (state.route !== previous.route) rememberRoute(state.route);
   });
   if (get().route.view === "thread") rememberRoute(get().route);
@@ -1070,6 +1112,7 @@ export function startSync() {
   const api = client();
   api.onEvent(handleEvent);
   api.onStatus((status, { info, reconnected }) => {
+    flushStream();
     const drafts = info && !get().app ? restoreLocalDrafts() : undefined;
     set({ connection: status, ...(info ? { app: info } : {}), ...(drafts ? { drafts } : {}) });
     if (status === "closed") {

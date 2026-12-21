@@ -154,45 +154,6 @@ function drawRoundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number
   ctx.closePath();
 }
 
-function drawVerreBaseFaviconFallback(ctx: CanvasRenderingContext2D): void {
-  ctx.save();
-  drawRoundedRectPath(ctx, 1, 1, 62, 62, 15);
-  ctx.clip();
-
-  const bg = ctx.createLinearGradient(10, 1, 54, 63);
-  bg.addColorStop(0, "#c4f0fa");
-  bg.addColorStop(0.5, "#9ad6ee");
-  bg.addColorStop(1, "#82b6e2");
-  ctx.fillStyle = bg;
-  ctx.fillRect(1, 1, 62, 62);
-
-  const ink = ctx.createRadialGradient(22, 31, 2, 27, 36, 15);
-  ink.addColorStop(0, "#0d2340");
-  ink.addColorStop(1, "#061325");
-  ctx.fillStyle = ink;
-  ctx.beginPath();
-  ctx.arc(27.2, 35.6, 12.8, 0, Math.PI * 2);
-  ctx.fill();
-
-  const lens = ctx.createLinearGradient(26, 36, 48, 19);
-  lens.addColorStop(0, "rgba(72, 136, 194, 0.72)");
-  lens.addColorStop(1, "rgba(25, 70, 122, 0.74)");
-  ctx.fillStyle = lens;
-  ctx.beginPath();
-  ctx.arc(36.8, 28.2, 12.3, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.strokeStyle = "rgba(247, 253, 255, 0.35)";
-  ctx.lineWidth = 1.1;
-  ctx.stroke();
-  ctx.restore();
-
-  drawRoundedRectPath(ctx, 1.5, 1.5, 61, 61, 14.5);
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.55)";
-  ctx.lineWidth = 1;
-  ctx.stroke();
-}
-
 export function setBrowserBadge(count: number, tone: BadgeTone = "attention"): void {
   if (typeof document === "undefined") return;
   if (count <= 0) {
@@ -216,8 +177,6 @@ export function setBrowserBadge(count: number, tone: BadgeTone = "attention"): v
     const baseImg = ensureBaseFaviconImage(existing?.href || "/favicon.svg");
     if (baseImg && baseImg.complete && baseImg.naturalWidth > 0) {
       ctx.drawImage(baseImg, 0, 0, 64, 64);
-    } else {
-      drawVerreBaseFaviconFallback(ctx);
     }
 
     const overflow = count > 9;

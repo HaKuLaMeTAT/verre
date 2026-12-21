@@ -5298,6 +5298,7 @@ dependencies = [
  "verre-agent-api",
  "verre-core",
  "verre-proto",
+ "webview2-com",
  "windows",
  "windows-registry",
 ]

@@ -1,4 +1,4 @@
-# Build the R23 desktop app on Windows x64
+# Build Vedex R24 on Windows x64
 
 Run these commands in PowerShell from the repository root. Use the GNU Rust toolchain (tested with Rust 1.100.1), MinGW-w64 gcc and ar, Python 3, Node 24 and pnpm. The web build must finish before Cargo embeds its assets.
 
@@ -12,11 +12,11 @@ $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '16'
 cargo rustc --locked --release -p verre-desktop --bin verre-desktop -- -L "native=$PWD\target\loader-r3"
 ~~~
 
-Quit any existing Verre instance, including the tray app. Copy just `target/release/verre-desktop.exe` into a separate folder and run it there. Keep the filename. The release build always uses the embedded UI. Keep the matching `browser-host` and `computer-host` folders beside the EXE to use the optional desktop tools.
+Exit the existing Verre or Vedex instance, including the tray app. Copy `target/release/verre-desktop.exe` to the destination as `Vedex.exe`. Both names select the normal profile. The original application identifier and VERRE_HOME are retained for compatibility. The release build always uses the embedded UI. Keep the matching `browser-host` and `computer-host` folders beside the EXE to use the optional desktop tools.
 
 ### Package the portable app and optional hosts
 
-Stage `verre-desktop.exe` and `LICENSE` in a clean directory. Add `verification.md` if needed. Use a separate staging directory for the prebuilt hosts. The browser directory contains the Playwright MCP npm package files and installed dependencies. The Computer Use directory contains the host script, capture and cursor helpers, and a runtime.txt pointing to the local Codex resources. Check the path before distribution.
+Stage `Vedex.exe` and `LICENSE` in a clean directory. Add `verification.md` if needed. Use a separate staging directory for the prebuilt hosts. The browser directory contains the Playwright MCP npm package files and installed dependencies. The Computer Use directory contains the host script, capture and cursor helpers, and a runtime.txt pointing to the local Codex resources. Check the path before distribution.
 
 ~~~powershell
 python scripts/package-windows.py .\stage .\release --hosts .\addons

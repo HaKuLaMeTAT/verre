@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "Verre desktop shell"
+description = "Vedex desktop shell"
 
 [lib]
 name = "verre_desktop_lib"
@@ -28,6 +28,7 @@ auto-launch = "0.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = ["Win32_Graphics_DirectWrite", "Win32_Globalization", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+webview2-com = "0.39.1"
 windows-registry = "0.6"
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -93,11 +93,11 @@ impl Core {
                         state.threads.entry(id).or_default().created_here = true;
                     }
                 }) {
-                    home.log(&format!("Could not keep Verre session origins: {error}"));
+                    home.log(&format!("Could not keep Vedex session origins: {error}"));
                 }
             }
             Ok(_) => {}
-            Err(error) => home.log(&format!("Could not read Verre session origins: {error}")),
+            Err(error) => home.log(&format!("Could not read Vedex session origins: {error}")),
         }
         let external_rate_limits = rate_limits::load(home.root()).unwrap_or_default();
         Arc::new(Self {
@@ -1550,7 +1550,7 @@ impl Core {
             state.threads.entry(id.to_owned()).or_default().created_here = true;
         }) {
             self.home.log(&format!(
-                "Could not remember {id} as created in Verre: {error}"
+                "Could not remember {id} as created in Vedex: {error}"
             ));
         }
     }

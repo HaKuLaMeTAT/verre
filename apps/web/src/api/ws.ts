@@ -175,7 +175,7 @@ export class WsTransport implements Transport {
         socket.send(JSON.stringify({ id: this.recheckId, method: "app.ping", params: {} }));
         return;
       }
-      console.warn("Verre WebSocket heartbeat timed out");
+      console.warn("Vedex WebSocket heartbeat timed out");
       this.disconnect(socket, HEARTBEAT_TIMEOUT_CLOSE_CODE);
     }, this.recheckId === null ? HEARTBEAT_TIMEOUT_MS : HEARTBEAT_RECHECK_MS);
   }
@@ -245,7 +245,7 @@ export class WsTransport implements Transport {
           }, STABLE_CONNECTION_MS);
           const reconnected = this.everOpened;
           if (this.disconnectedAt !== null) {
-            console.info("Verre WebSocket recovered in", Math.round(performance.now() - this.disconnectedAt), "ms");
+            console.info("Vedex WebSocket recovered in", Math.round(performance.now() - this.disconnectedAt), "ms");
             this.disconnectedAt = null;
           }
           this.everOpened = true;
@@ -288,7 +288,7 @@ export class WsTransport implements Transport {
           try {
             text = await gunzipText(raw);
           } catch (error) {
-            console.warn("Verre WebSocket failed to decode frame", error);
+            console.warn("Vedex WebSocket failed to decode frame", error);
             if (this.socket === socket) this.disconnect(socket);
             return;
           }
@@ -299,7 +299,7 @@ export class WsTransport implements Transport {
         try {
           this.handle(text, socket);
         } catch (error) {
-          console.error("Verre WebSocket frame handler failed", error);
+          console.error("Vedex WebSocket frame handler failed", error);
         }
       });
       this.decoding = next;
@@ -309,7 +309,7 @@ export class WsTransport implements Transport {
     };
     socket.onclose = (event) => {
       if (this.socket !== socket) return;
-      console.warn(`Verre WebSocket closed (code ${event.code}, clean ${event.wasClean})`);
+      console.warn(`Vedex WebSocket closed (code ${event.code}, clean ${event.wasClean})`);
       this.disconnect(socket);
     };
   }

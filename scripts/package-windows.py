@@ -26,10 +26,10 @@ def main():
     parser.add_argument("stage", type=Path, help="Clean folder with the EXE and LICENSE")
     parser.add_argument("output", type=Path)
     parser.add_argument("--hosts", type=Path, help="Prebuilt host folders, if available")
-    parser.add_argument("--release", default="0.7.10-R23")
+    parser.add_argument("--release", default="0.7.10-R24")
     args = parser.parse_args()
-    prefix = f"Verre-{args.release}"
-    files = ["verre-desktop.exe", "LICENSE"]
+    prefix = f"Vedex-{args.release}"
+    files = ["Vedex.exe", "LICENSE"]
     if (args.stage / "verification.md").is_file():
         files.append("verification.md")
     package(args.output / f"{prefix}-portable-x64.zip", args.stage, files)

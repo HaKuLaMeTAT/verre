@@ -1203,12 +1203,14 @@ impl Core {
     }
 
     async fn live_index_worker(self: Arc<Self>) {
-        let mut interval = time::interval(Duration::from_millis(500));
-        interval.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+        let mut delay = Duration::from_millis(500);
         loop {
-            interval.tick().await;
+            time::sleep(delay).await;
+            let visible = self.presence.any_visible();
+            delay = Duration::from_secs(if visible { 2 } else { 4 });
             for actor in self.sessions.snapshot() {
                 let Some(id) = actor.dirty_history_id() else { continue };
+                delay = Duration::from_millis(if visible { 500 } else { 2000 });
                 let _history_guard = self.history_edits.read().await;
                 let Ok(mut slot) = self.history_slot(&id).try_lock_owned() else { continue };
                 if !self.sessions.get(&id).is_some_and(|live| Arc::ptr_eq(&live, &actor)) {

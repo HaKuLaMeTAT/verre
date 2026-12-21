@@ -73,7 +73,7 @@ impl StartReceipts {
 fn delivery_unknown() -> AgentError {
     AgentError::new(
         ErrorCode::DeliveryUnknown,
-        "Verre could not confirm delivery. Check the thread history before sending again.",
+        "Vedex could not confirm delivery. Check the thread history before sending again.",
     )
 }
 
@@ -287,7 +287,7 @@ async fn call(
                         let result = tokio::select! {
                             biased;
                             _ = stopping.wait_for(|stopping| *stopping) => {
-                                Err(AgentError::new(ErrorCode::Busy, "Verre is shutting down"))
+                                Err(AgentError::new(ErrorCode::Busy, "Vedex is shutting down"))
                             }
                             result = core.start(params) => result.map(|(summary, _)| summary.id),
                         };
@@ -345,7 +345,7 @@ async fn call(
                     tokio::select! {
                         biased;
                         _ = stopping.wait_for(|stopping| *stopping) => {
-                            Err(AgentError::new(ErrorCode::Busy, "Verre is shutting down"))
+                            Err(AgentError::new(ErrorCode::Busy, "Vedex is shutting down"))
                         }
                         result = thread.send(params.content, Some(key)) => result,
                     }

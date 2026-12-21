@@ -34,7 +34,7 @@ thread_local! {
 pub fn is_portable() -> bool {
     !["APPDATA", "ProgramData"].iter().filter_map(std::env::var_os).any(|root| {
         std::path::PathBuf::from(root)
-            .join(r"Microsoft\Windows\Start Menu\Programs\Verre.lnk")
+            .join(r"Microsoft\Windows\Start Menu\Programs\Vedex.lnk")
             .is_file()
     })
 }
@@ -109,7 +109,7 @@ pub fn show(app: &AppHandle, core: Weak<Core>, params: NotifyParams) {
         let mut data = icon(hwnd, id);
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         data.uCallbackMessage = CALLBACK;
-        write_text(&mut data.szTip, "Verre");
+        write_text(&mut data.szTip, "Vedex");
         // 使用主窗口自己的图标。消息钩子必须安装在创建窗口的线程。
         let added = unsafe {
             data.hIcon = HICON(SendMessageW(hwnd, WM_GETICON, Some(WPARAM(ICON_SMALL as usize)), None).0 as _);
@@ -133,7 +133,7 @@ pub fn show(app: &AppHandle, core: Weak<Core>, params: NotifyParams) {
             }
             dismiss(hwnd, id);
         }
-        eprintln!("Verre: Windows notification area unavailable");
+        eprintln!("Vedex: Windows notification area unavailable");
         let _ = window.request_user_attention(Some(UserAttentionType::Informational));
     });
     if let Err(error) = result {

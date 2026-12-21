@@ -1320,7 +1320,11 @@ function ScrollingTimeline({
   const turns = useThreadTurns(threadId, live?.items ?? items, isPrimary);
   const turnsRef = useRef(turns);
   turnsRef.current = turns;
-  const ordinals = useMemo(() => new Map(items.map((item) => [item.id, item.ordinal])), [items]);
+  // The turn rail measures only mounted rows. Groups are keyed by their first item.
+  const ordinals = useMemo(() => new Map(rows.map((row) => {
+    const item = first(row);
+    return [item.id, item.ordinal] as const;
+  })), [rows]);
   const ordinalsRef = useRef(ordinals);
   ordinalsRef.current = ordinals;
   const [turnsInView, setTurnsInView] = useState<TurnView | null>(null);

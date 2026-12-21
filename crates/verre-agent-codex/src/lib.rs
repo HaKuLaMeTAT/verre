@@ -873,7 +873,7 @@ impl App {
         });
         tokio::spawn(Self::dispatch(Arc::downgrade(&app), incoming));
         let result = app.call("initialize", json!({
-            "clientInfo": {"name": "verre", "title": "Verre", "version": env!("CARGO_PKG_VERSION")},
+            "clientInfo": {"name": "verre", "title": "Vedex", "version": env!("CARGO_PKG_VERSION")},
             "capabilities": {"experimentalApi": true},
         })).await;
         let result = match result {

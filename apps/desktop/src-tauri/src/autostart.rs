@@ -4,7 +4,7 @@ use auto_launch::{AutoLaunch, AutoLaunchBuilder};
 pub(crate) const LOGIN_ARG: &str = "--autostart";
 
 /// Must stay the bundle's product name: the NSIS uninstaller deletes the Run value by that name.
-const ENTRY_NAME: &str = "Verre";
+const ENTRY_NAME: &str = "Vedex";
 
 pub(crate) fn launched_at_login() -> bool {
     std::env::args_os().skip(1).any(|arg| arg == LOGIN_ARG)

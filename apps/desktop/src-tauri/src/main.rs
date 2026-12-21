@@ -5,7 +5,7 @@
 
 fn main() {
     if let Err(err) = verre_desktop_lib::run() {
-        eprintln!("verre-desktop: {err:#}");
+        eprintln!("Vedex: {err:#}");
         std::process::exit(1);
     }
 }

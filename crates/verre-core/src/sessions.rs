@@ -19,7 +19,7 @@ use crate::{
     Core,
 };
 
-const DORMANT_THREADS: usize = 64;
+const DORMANT_THREADS: usize = 16;
 const RETAINED_EVENTS: usize = 256;
 const RETAINED_SENDS: usize = 256;
 /// Soft uncompressed JSON byte cap for one page of timeline items (`threads.open` / `threads.items`).
@@ -148,9 +148,10 @@ impl Sessions {
             .filter(|(_, thread)| Arc::strong_count(thread) == 1)
             .filter_map(|(id, thread)| {
                 let state = thread.state.lock().unwrap();
-                state
-                    .session
-                    .is_none()
+                (state.session.is_none()
+                    && !state.index_dirty
+                    && !state.active()
+                    && state.queue.is_empty())
                     .then(|| (state.last_access.max(state.last_activity), id.clone()))
             })
             .collect();
@@ -166,6 +167,9 @@ impl Sessions {
     pub(crate) async fn maintenance(&self, idle: Option<Duration>) {
         let mut tasks = tokio::task::JoinSet::new();
         for thread in self.snapshot() {
+            if !thread.is_live() {
+                continue;
+            }
             tasks.spawn(async move {
                 let _ = tokio::time::timeout(Duration::from_secs(5), thread.maintain(idle)).await;
             });
@@ -184,6 +188,15 @@ impl Sessions {
             state.summary.agent_id == agent_id && state.session.is_some()
         })
     }
+}
+
+// Only these events are replaceable full snapshots. Never fold text deltas,
+// approvals, terminal states or progress from another call into a batch.
+fn mcp_progress_id(event: &SessionEvent) -> Option<&str> {
+    let SessionEvent::Item(item) = event else { return None };
+    let ItemKind::ToolCall(tool) = &item.kind else { return None };
+    (tool.kind == ToolKind::Mcp && tool.status == ToolStatus::InProgress && !item.id.is_empty())
+        .then_some(&item.id)
 }
 
 impl Core {
@@ -1042,7 +1055,28 @@ impl Thread {
     ) {
         let thread = Arc::downgrade(self);
         tokio::spawn(async move {
-            while let Some(event) = events.recv().await {
+            let mut pending = None;
+            loop {
+                let mut event = match pending.take() {
+                    Some(event) => event,
+                    None => match events.recv().await {
+                        Some(event) => event,
+                        None => break,
+                    },
+                };
+                if mcp_progress_id(&event).is_some() {
+                    let until = tokio::time::Instant::now() + Duration::from_millis(32);
+                    for _ in 1..64 {
+                        let Ok(Some(next)) = tokio::time::timeout_at(until, events.recv()).await else {
+                            break;
+                        };
+                        if mcp_progress_id(&event) != mcp_progress_id(&next) {
+                            pending = Some(next);
+                            break;
+                        }
+                        event = next;
+                    }
+                }
                 let Some(thread) = thread.upgrade() else {
                     return;
                 };
@@ -2112,6 +2146,8 @@ impl Thread {
             (session, state.summary.id.clone())
         };
         self.remember_options(&core);
+        // Editing or reconfiguring a session does not invalidate the shared ACP runtime.
+        let reuse = agent_id == "deepseek" && matches!(reason, Release::Edit(_) | Release::Restart);
         let reason = match reason {
             Release::Shutdown => "shutdown",
             Release::Edit(_) => "history edit",
@@ -2126,7 +2162,9 @@ impl Thread {
         }
         session.detach().await;
         self.persist_log(&core, &id, &session);
-        registry.request_release(&agent_id);
+        if !reuse {
+            registry.request_release(&agent_id);
+        }
         Ok(())
     }
 
@@ -2137,16 +2175,20 @@ impl Thread {
         if let Some(idle) = idle {
             let _ = self.release(Release::Idle(idle)).await;
         }
-        let mut state = self.state.lock().unwrap();
-        if let Some(session) = &state.session {
-            if state
-                .raw_saved_at
-                .is_none_or(|saved| saved < state.last_activity)
-            {
-                self.persist_log(&self.core(), &state.summary.id, session);
-                state.raw_saved_at = Some(Instant::now());
+        let (id, session) = {
+            let mut state = self.state.lock().unwrap();
+            let Some(session) = state.session.clone() else { return };
+            // Bound repeated copies of long MCP logs. Detach still persists the final log.
+            if state.raw_saved_at.is_some_and(|saved| {
+                saved >= state.last_activity
+                    || (state.active() && saved.elapsed() < Duration::from_secs(30))
+            }) {
+                return;
             }
-        }
+            state.raw_saved_at = Some(Instant::now());
+            (state.summary.id.clone(), session)
+        };
+        self.persist_log(&self.core(), &id, &session);
     }
 
     pub(crate) async fn shutdown(&self) {

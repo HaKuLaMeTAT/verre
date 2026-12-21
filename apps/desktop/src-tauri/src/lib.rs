@@ -53,7 +53,7 @@ fn require_local_window(window: &WebviewWindow) -> std::result::Result<(), Strin
     if window.label() != MAIN_WINDOW
         || !allowed.is_some_and(|origin| origin.0 == url.origin().ascii_serialization())
     {
-        return Err("Only available in the local Verre window".into());
+        return Err("Only available in the local Vedex window".into());
     }
     Ok(())
 }
@@ -198,7 +198,7 @@ fn instance_tag(
         return Some(format!("pid-{}", std::process::id()));
     }
     let stem = stem?.to_string_lossy();
-    if stem.eq_ignore_ascii_case("verre-desktop") {
+    if stem.eq_ignore_ascii_case("vedex") || stem.eq_ignore_ascii_case("verre-desktop") {
         return None;
     }
     Some(
@@ -219,7 +219,8 @@ fn instance_title(base: &str, tag: Option<&str>) -> String {
         return base.into();
     };
     let label = tag
-        .strip_prefix("verre-desktop-")
+        .strip_prefix("Vedex-")
+        .or_else(|| tag.strip_prefix("verre-desktop-"))
         .or_else(|| tag.strip_prefix("verre-"))
         .filter(|label| !label.is_empty())
         .unwrap_or(tag);
@@ -296,6 +297,10 @@ fn core_window(
     watch_window_close(&window, handle.embedded_core.clone());
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     watch_window_state(&window);
+    #[cfg(target_os = "windows")]
+    if autostart::launched_at_login() {
+        set_memory_target(&window, true);
+    }
     if let Some(mut theme) = handle.theme_rx {
         let window = window.clone();
         tauri::async_runtime::spawn(async move {
@@ -427,7 +432,7 @@ fn window_builder<'app>(
     tag: Option<&str>,
 ) -> WebviewWindowBuilder<'app, Wry, AppHandle> {
     let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW, url)
-        .title(instance_title("Verre", tag))
+        .title(instance_title("Vedex", tag))
         .inner_size(1280.0, 820.0)
         .min_inner_size(900.0, 600.0)
         .center();
@@ -580,7 +585,16 @@ fn watch_window_state(window: &WebviewWindow) {
     });
     let last = AtomicBool::new(false);
     let target = window.clone();
+    #[cfg(target_os = "windows")]
+    let minimized = AtomicBool::new(false);
     window.on_window_event(move |event| {
+        #[cfg(target_os = "windows")]
+        if matches!(event, WindowEvent::Resized(_)) {
+            let current = target.is_minimized().unwrap_or(false);
+            if minimized.swap(current, Ordering::Relaxed) != current {
+                report_hidden(&target, current || !target.is_visible().unwrap_or(true));
+            }
+        }
         if matches!(event, WindowEvent::Resized(_) | WindowEvent::Moved(_)) {
             let current = read(&target);
             if last.swap(current, Ordering::Relaxed) != current {
@@ -707,8 +721,8 @@ fn system_lang() -> &'static str {
 
 fn tray_labels(lang: &str, tag: Option<&str>) -> (String, String) {
     match lang {
-        "zh" => (instance_title("打开 Verre", tag), "退出".into()),
-        _ => (instance_title("Open Verre", tag), "Quit".into()),
+        "zh" => (instance_title("打开 Vedex", tag), "退出".into()),
+        _ => (instance_title("Open Vedex", tag), "Quit".into()),
     }
 }
 
@@ -890,9 +904,32 @@ fn show_main_window(app: &AppHandle) {
 /// The WebView may keep reporting itself visible while its window is hidden in the tray, so the
 /// page is told; it reports itself off screen and the core then leaves its pushes alone.
 fn report_hidden(window: &WebviewWindow, hidden: bool) {
+    #[cfg(target_os = "windows")]
+    set_memory_target(window, hidden);
     let _ = window.eval(format!(
         r#"window.dispatchEvent(new CustomEvent("verre:window-state", {{ detail: {{ hidden: {hidden} }} }}));"#
     ));
+}
+
+// Keep the socket and approval notifications alive. Older runtimes lack ICoreWebView2_19.
+#[cfg(target_os = "windows")]
+fn set_memory_target(window: &WebviewWindow, hidden: bool) {
+    use ::windows::core::Interface;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+
+    let _ = window.with_webview(move |webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else { return };
+        let Ok(view) = core.cast::<ICoreWebView2_19>() else { return };
+        let level = if hidden {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        let _ = view.SetMemoryUsageTargetLevel(level);
+    });
 }
 
 pub(crate) fn open_external(app: &AppHandle, url: &Url) {
@@ -946,6 +983,7 @@ mod tests {
 
     #[test]
     fn instance_tags_and_titles_distinguish_parallel_builds() {
+        assert_eq!(instance_tag(false, None, Some(OsStr::new("VeDeX"))), None);
         let normal = Some(OsStr::new("VeRrE-DeSkToP"));
         let pid_tag = format!("pid-{}", std::process::id());
         for configured in [None, Some(OsStr::new("")), Some(OsStr::new("0"))] {
@@ -962,16 +1000,16 @@ mod tests {
         let tag = instance_tag(false, None, Some(OsStr::new("verre-desktop-new build!_2")));
         assert_eq!(tag.as_deref(), Some("verre-desktop-new-build-_2"));
         assert_eq!(
-            instance_title("Verre", tag.as_deref()),
-            "Verre (new-build-_2)"
+            instance_title("Vedex", tag.as_deref()),
+            "Vedex (new-build-_2)"
         );
         assert_eq!(
-            instance_title("Open Verre", Some("verre-dev")),
-            "Open Verre (dev)"
+            instance_title("Open Vedex", Some("verre-dev")),
+            "Open Vedex (dev)"
         );
-        assert_eq!(instance_title("Verre", Some("preview")), "Verre (preview)");
-        assert_eq!(instance_title("Verre", None), "Verre");
-        assert_eq!(instance_title("Open Verre", None), "Open Verre");
+        assert_eq!(instance_title("Vedex", Some("preview")), "Vedex (preview)");
+        assert_eq!(instance_title("Vedex", None), "Vedex");
+        assert_eq!(instance_title("Open Vedex", None), "Open Vedex");
     }
 
     #[test]
@@ -997,11 +1035,11 @@ mod tests {
 
         assert_eq!(
             tray_labels("zh", Some("verre-dev")),
-            ("打开 Verre (dev)".into(), "退出".into())
+            ("打开 Vedex (dev)".into(), "退出".into())
         );
         assert_eq!(
             tray_labels("en", None),
-            ("Open Verre".into(), "Quit".into())
+            ("Open Vedex".into(), "Quit".into())
         );
         assert!(render_badge_icon(BadgeParams::default()).is_none());
         let single = render_badge_icon(BadgeParams {

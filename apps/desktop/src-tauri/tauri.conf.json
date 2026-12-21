@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Verre",
+  "productName": "Vedex",
   "version": "0.7.10",
   "identifier": "io.github.eveningstudy.verre",
   "build": {

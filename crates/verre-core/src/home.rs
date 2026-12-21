@@ -139,7 +139,7 @@ impl Home {
             let actual = fs::canonicalize(&path).map_err(internal)?;
             if actual != actual_root.join(name) {
                 return Err(internal(
-                    "Verre data subdirectory redirects outside its location",
+                    "Vedex data subdirectory redirects outside its location",
                 ));
             }
         }
@@ -256,7 +256,7 @@ impl Home {
             .join("scratch");
         if actual != expected {
             return Err(internal(
-                "Verre scratch directory redirects outside its location",
+                "Vedex scratch directory redirects outside its location",
             ));
         }
         Ok(crate::files::normalize(&actual))
@@ -608,12 +608,12 @@ fn directory_lock(root: &Path) -> Result<DirectoryLock> {
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(AgentError::new(
             ErrorCode::Busy,
             format!(
-                "Verre is already using {}. Close the other instance or set VERRE_HOME to a separate directory.",
+                "Vedex is already using {}. Close the other instance or set VERRE_HOME to a separate directory.",
                 crate::files::normalize(root).display()
             ),
         )),
         Err(error) => Err(internal(format!(
-            "Could not lock the Verre data directory {}: {error}",
+            "Could not lock the Vedex data directory {}: {error}",
             crate::files::normalize(root).display()
         ))),
     }

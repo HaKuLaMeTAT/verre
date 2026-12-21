@@ -42,7 +42,7 @@ mod rpc;
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
 const PLACEHOLDER: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
-    <title>Verre</title><h1>Verre</h1><p>The web UI has not been built yet.</p></html>";
+    <title>Vedex</title><h1>Vedex</h1><p>The web UI has not been built yet.</p></html>";
 const DEFAULT_PORT: u16 = 47600;
 const HEARTBEAT_TIMEOUT_CLOSE_CODE: u16 = 4000;
 const WS_SEND_TIMEOUT_BASE_SECS: u64 = 15;
@@ -171,7 +171,7 @@ async fn bind_loopback(port: Option<u16>) -> io::Result<TcpListener> {
     }
     Err(io::Error::new(
         io::ErrorKind::AddrInUse,
-        "No free Verre port",
+        "No free Vedex port",
     ))
 }
 

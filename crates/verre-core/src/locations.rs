@@ -69,13 +69,13 @@ pub(crate) fn chosen(
         for dir in used {
             if path == dir {
                 return Err(bad_request(format!(
-                    "Verre already uses {}",
+                    "Vedex already uses {}",
                     path.display()
                 )));
             }
             if path.starts_with(&dir) {
                 return Err(bad_request(format!(
-                    "{} is inside {}, which Verre already uses",
+                    "{} is inside {}, which Vedex already uses",
                     path.display(),
                     dir.display()
                 )));

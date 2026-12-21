@@ -298,12 +298,18 @@ impl Registry {
                 continue;
             }
             entry.agent.maintain().await;
-            let authenticated = entry.agent.process_auth() == Some(AuthState::Ok);
+            // DSH can complete initialize before reporting auth. Keep that warm
+            // runtime under the user's idle policy, including "never release".
+            let use_idle_policy = match entry.agent.process_auth() {
+                Some(AuthState::Ok) => true,
+                Some(AuthState::Unknown) | None if id == "deepseek" => entry.agent.runtime_running(),
+                _ => false,
+            };
             let release = {
                 let activity = entry.activity.lock().unwrap();
                 activity.in_use
                     && (activity.release_requested
-                        || if authenticated {
+                    || if use_idle_policy {
                             idle.is_some_and(|idle| activity.warm_since.elapsed() >= idle)
                         } else {
                             activity.last_release.is_some()

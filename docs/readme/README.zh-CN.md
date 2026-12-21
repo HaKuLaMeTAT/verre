@@ -1,4 +1,4 @@
-# Verre Windows 个人版 · R23
+# Vedex Windows 个人版 · R24
 
 [English](../../README.md) · [单文件 EXE 构建说明](../windows-r3.md) · [上游 Verre v0.7.10](https://github.com/EveningStudy/verre/tree/8ba145ceded18ff0203c31eaa35f4496a03d6038)
 
@@ -6,7 +6,9 @@
 
 ## Windows 个人版功能
 
-- R23 列出代理和读取本地历史时不启动未使用的代理。选中 DSH 后在后台握手，发送时复用进程。聊天区隐藏 Codex 内部的 Guardian review 卡片。
+- **从 Verre 升级**　退出旧版及托盘程序后，在原目录运行 `Vedex.exe`。继续使用原有 `~/.verre` 数据目录、代理标识和可选宿主。旧快捷方式及开机启动项如指向原 EXE，需改到新文件。
+- **长会话**　合并连续文本片段和同一 MCP 调用的连续进度，保留结果、错误及审批顺序。最小化或收进托盘时暂停界面计时刷新，向 WebView2 请求降低内存占用，后台任务和通知继续工作。
+- **按需启动**　列出代理和读取本地历史时不启动未使用的代理。选中 DSH 后预热 ACP，跨项目的新会话可复用同一进程，保留空闲回收和手动断开。聊天区隐藏 Codex 内部的 Guardian review 卡片。
 - 支持简体中文和英语，保留 Codex、DeepSeek Harness（DSH）、OpenCode 和 Pi 四个代理。
 - 桌面界面通过本机回环连接内置服务。移除语音输入、设备配对、远程访问、自定义代理和上游自动更新。个人版需手动更新，模拟数据仅在开发环境或专门的模拟构建中可用。
 
