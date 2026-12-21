@@ -1,54 +1,53 @@
-# Vedex for Windows · R24
+# Vedex
 
-[简体中文](docs/readme/README.zh-CN.md) · [Build the single-file EXE](docs/windows-r3.md) · [Upstream Verre v0.7.10](https://github.com/EveningStudy/verre/tree/8ba145ceded18ff0203c31eaa35f4496a03d6038)
+[简体中文](docs/readme/README.zh-CN.md) · [Build for Windows](docs/windows-r3.md) · [Original Verre project](https://github.com/EveningStudy/verre)
 
-This fork changes how you organize projects, edit interrupted prompts and manage Codex and DeepSeek Harness (DSH) conversations. The changes below are relative to **Verre v0.7.10**. Upstream downloads do not include them. The Windows x64 build bundles the WebView2 loader and still requires the WebView2 runtime.
+**Vedex is my personal Windows fork of [Verre](https://github.com/EveningStudy/verre).** I built it as a lightweight alternative to Codex Desktop so I could switch between Codex and DeepSeek Harness (DSH) in the same project. Thanks to EveningStudy and the Verre contributors for the original app.
 
-## Windows fork features
+**0.7.10 R24** is based on [Verre v0.7.10](https://github.com/EveningStudy/verre/tree/8ba145ceded18ff0203c31eaa35f4496a03d6038). The `R24` suffix tracks my own revisions. I bring in selected upstream changes and maintain this fork independently. For the official app and its releases, visit [Verre](https://github.com/EveningStudy/verre/releases).
 
-- **Moving from Verre.** Exit the old app, including the tray, and run `Vedex.exe` in the same directory. The app keeps the existing `~/.verre` profile, agent identities and optional host directories. Update shortcuts and any login entry pointing to the previous EXE.
-- **Long conversations.** Batch adjacent text fragments and MCP progress from a single call. Tool results, errors and approvals retain their order. The desktop pauses display timers and requests a lower WebView2 memory target while minimized or in the tray. Background work and notifications remain active.
-- **Agent startup.** List agents and disk history without starting unused agents. Selecting DSH starts its ACP handshake while you compose. Separate conversations can reuse the initialized process across projects until idle release or manual disconnect. Internal Codex Guardian review cards are hidden.
-- The app supports English and Simplified Chinese. The available agents are Codex, DeepSeek Harness (DSH), OpenCode and Pi.
-- The desktop UI talks to its embedded service over loopback. R22 removes dictation, device pairing, remote access, custom agents and the upstream updater. Install fork releases manually. Mock data is available only in development or explicit mock builds.
+## What I changed
 
-- Rename and archive update the view immediately. Failed saves restore the previous state. Edits queue per conversation, and long histories reuse unchanged search entries.
-- Preview interactive HTML and images, receive notifications in portable builds and keep loaded content visible while reconnecting.
-- Enable Browser, Chrome or Computer Use in the Codex extra arguments when needed. Extract the matching optional host ZIPs beside the executable. The main ZIP works on its own. Keep existing host folders if they are enabled. Refresh absolute paths after moving the folder. The capture adapter supports Windows 10 1909.
-- The usage panel shows the available DSH balance alongside Codex limits.
-- With the standard DSH ACP profile, choose the DeepSeek API model and reasoning effort before the first message. Verre reads the installed provider’s catalog without creating a throwaway conversation.
-- Collapsed activity shows a short summary of commands, files, searches and tool calls. Expand the row to inspect failed attempts, exit codes and output. Interruptions and configuration errors remain visible.
-- This build keeps the existing built-in agent list and supports custom ACP configuration.
+### Projects and conversations
 
-## Conversations
+- **Keep projects in a fixed order.** All projects stay visible. Move one up or down from its **…** menu to save the order. New projects go last. The same menu can restore sorting by recent activity.
+- **Keep the sidebar short.** There are no separate *In progress* or *Archived* groups. Search, open or restore archived conversations under **Settings → Threads → Archived**. Internal Codex `Guardian review` tasks are omitted from the conversation list, child counts and delegation cards.
+- **Edit a stopped request.** Choose **Edit from here** on the last interrupted prompt. If the composer is empty and the full prompt can be recovered, it goes straight back into the composer. Vedex asks for confirmation for earlier messages, completed turns, existing drafts or background terminals whose status is active or unknown. Rolling back removes the selected turn and subsequent turns from history. **Changes to files on disk remain.**
+- **Answer Codex questions in a dialog.** Structured questions open above the composer. Press **Esc** to put the dialog aside and reopen it later with your answers intact. Use **Alt+Enter** for a line break.
 
-- **Edit an interrupted prompt.** Stop the turn, then choose **Edit from here** on the latest prompt. If the composer is empty and the prompt can be restored in full, it returns directly to the composer. Earlier messages, completed turns and existing drafts still require confirmation. Rolling back removes the selected turn and later turns from history. It leaves file changes on disk.
-- **Keep Codex connected.** Editing a live thread checks that thread’s background terminals and keeps the shared server attached. Verre asks before proceeding if it finds a terminal or cannot verify the result.
-- **Answer questions in a dialog.** Verre enables structured questions in default mode for the Codex server it starts. Press **Esc** to keep your answers and reopen the dialog above the composer. Ordinary chat text never opens it.
-- **Insert a line break** with **Alt+Enter**. **Shift+Enter** no longer inserts one.
+### Codex and DeepSeek
 
-## Sidebar and history
-
-- All projects stay visible. Use **…** to move a project up or down. This saves the order across conversation updates and puts new projects last. The same menu restores recent-activity sorting.
-- The sidebar omits the separate in-progress and archived sections. Open **Settings → Threads → Archived** to search, open or restore archived threads. Internal Codex `Guardian review` threads are excluded from child lists and counts.
-- DSH history supports unversioned v0 and v3 logs, including Zstandard files and nested tool results. Setup-only legacy sessions are hidden from the default list. The original logs stay intact.
-
-## Codex activity and approvals
-
-| Feature | What changes |
+| Area | Vedex behavior |
 | --- | --- |
-| Cache hit rate | Below the composer, the session total shows cached input tokens divided by all input tokens, to two decimal places. Hover for the latest request and token counts. Missing totals show a dash. |
-| Elapsed time | A new turn gets its own clock even when restored history lacks a turn boundary. Follow-ups within the same turn keep the original start time. |
-| MCP approvals | When Codex offers session approval, allow the same tool on the same MCP server for this conversation only. |
-| Notices | Low- and medium-risk automatic approvals are grouped in expandable details. Known startup banners are hidden. Rejections and configuration errors remain visible. |
+| DSH model selection | With the standard ACP profile, choose the model and reasoning effort before sending the first message. Reading the local model catalog creates no empty conversation. |
+| DSH history and balance | Read older v0 and v3 logs, including Zstandard-compressed files. Hide setup-only sessions. Show the available DSH balance alongside Codex limits. |
+| Codex cache | Below the composer, see the conversation's cumulative cached input tokens divided by total input tokens, to two decimal places. Hover for the latest request. |
+| Elapsed time | Each new turn starts its own clock, even if restored history lacks an end marker. Follow-ups in the same turn keep the original start time. |
+| MCP approvals | Where Codex offers session approval, grant it for one tool on one MCP server in the current conversation only. |
+| Activity and errors | The collapsed row summarizes commands, files and tool calls. Expand it for failed attempts, exit codes and output. Routine approvals and startup notices stay out of the way. Rejections, interruptions and configuration errors remain visible. |
 
-## New quick chats on Windows
+**New quick chats** use a working directory specific to the agent. Existing conversations and folders you select explicitly keep their paths.
 
-| Agent | Working directory |
+| Agent | Default Windows directory |
 | --- | --- |
 | Codex | `%USERPROFILE%\Documents\Codex\YYYY-MM-DD\new-chat`, then `new-chat-2`, `new-chat-3`, … |
-| DeepSeek Harness | Shared `%USERPROFILE%\Documents\DeepSeek` |
+| DSH | `%USERPROFILE%\Documents\DeepSeek` shared by new quick chats |
 
-Existing conversations and explicitly selected project folders keep their paths.
+### Long sessions and Windows integration
+
+- Listing agents or browsing history leaves unused agents stopped. Selecting DSH starts the ACP handshake while you type. Separate conversations across projects can share the initialized process until idle release or manual disconnect.
+- Vedex batches consecutive text fragments and progress updates from the same MCP call. Renames and archives appear immediately and revert if saving fails. Loaded messages stay visible during reconnection.
+- Minimizing the window or sending it to the tray pauses display timers and requests a lower WebView2 memory target. Background tasks and notifications continue.
+- The portable app supports desktop notifications, interactive HTML and image previews. Browser and Chrome share an optional browser host. The separate Computer Use host includes a capture adapter for Windows 10 1909.
+
+## What I left out
+
+The interface is available in **English and Simplified Chinese**. The four agents are **Codex, DeepSeek Harness, OpenCode and Pi**. I removed custom agent registration, dictation, device pairing, remote access and the upstream updater. The desktop connects to its embedded service over loopback. Updates are manual.
+
+## Building or switching from Verre
+
+1. Follow the [Windows x64 build guide](docs/windows-r3.md) to produce `Vedex.exe`. The EXE bundles the WebView2 loader. Windows still needs the WebView2 runtime.
+2. Quit Verre, including its tray process. Vedex reuses `%USERPROFILE%\.verre` or your existing `VERRE_HOME`. Keep your current profile and update any shortcuts or login entries that point to the old executable.
+3. The main package works on its own. If you use the optional hosts, keep `browser-host` and `computer-host` beside the EXE. Enable them through Codex's extra arguments and update absolute paths if you move the installation.
 
 [MIT license](LICENSE) · [Third-party notices](apps/web/THIRD_PARTY_NOTICES.md)
