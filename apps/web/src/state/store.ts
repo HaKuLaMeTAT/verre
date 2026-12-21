@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { create } from "zustand";
 import { authApi, client } from "~/api/client";
 import { type ConnectionStatus, RpcFailure } from "~/api/protocol";
@@ -154,6 +155,13 @@ export interface LightboxImage {
   revokeOnClose?: boolean;
 }
 
+type ThreadPatch = Partial<Pick<ThreadSummary, "title" | "archived" | "pinned">>;
+
+interface PendingEdit {
+  patch: ThreadPatch;
+  done: Promise<void>;
+}
+
 interface State {
   connection: ConnectionStatus;
   /** A release request the server refused because the thread still has background processes. */
@@ -166,6 +174,7 @@ interface State {
   projects: Project[];
   settings: Settings | null;
   threads: Record<string, ThreadSummary>;
+  pendingEdits: Record<string, PendingEdit[]>;
   threadsLoaded: boolean;
   open: Record<string, OpenThread>;
   remote: RemoteStatus | null;
@@ -385,6 +394,7 @@ export const useStore = create<State>(() => ({
   projects: [],
   settings: null,
   threads: {},
+  pendingEdits: {},
   threadsLoaded: false,
   open: {},
   remote: null,
@@ -420,6 +430,38 @@ export const useStore = create<State>(() => ({
 
 const set = useStore.setState;
 const get = useStore.getState;
+
+// Project edits over the latest server state. Never clear unread flags, overwrite
+// incoming events or restore an entire old summary on a failed request.
+function displayedThread(thread: ThreadSummary, pending: PendingEdit[]) {
+  const view = { ...thread };
+  for (const { patch } of pending) {
+    if (patch.title?.trim()) view.title = patch.title.trim();
+    if (patch.archived !== undefined) view.archived = patch.archived;
+    if (patch.pinned !== undefined) view.pinned = patch.pinned;
+  }
+  return view;
+}
+
+export function useDisplayedThreads() {
+  const threads = useStore((s) => s.threads);
+  const pending = useStore((s) => s.pendingEdits);
+  return useMemo(() => {
+    if (!Object.keys(pending).length) return threads;
+    const view = { ...threads };
+    for (const [id, edits] of Object.entries(pending)) {
+      const thread = threads[id];
+      if (thread) view[id] = displayedThread(thread, edits);
+    }
+    return view;
+  }, [threads, pending]);
+}
+
+export function useDisplayedThread(id: string) {
+  const thread = useStore((s) => s.threads[id] ?? s.open[id]?.summary);
+  const pending = useStore((s) => s.pendingEdits[id]);
+  return useMemo(() => thread && pending ? displayedThread(thread, pending) : thread, [thread, pending]);
+}
 
 export function timelineThread(thread: OpenThread | undefined) {
   return thread?.history ? { ...thread, ...thread.history } : thread;
@@ -519,6 +561,39 @@ let summaryVersion = 0;
 const summaryUpdatedAt = new Map<string, number>();
 const summaryRemovedAt = new Map<string, number>();
 
+async function saveThreadEdit(threadId: string, patch: ThreadPatch) {
+  const start = performance.now();
+  const current = get().pendingEdits;
+  const queue = current[threadId] ?? [];
+  const previous = queue.at(-1);
+  // Only edits to the same thread queue behind each other. A rejection is
+  // reported to its own caller and must not cancel a subsequent correction.
+  // Removal invalidates even a late reply for a re-created ID.
+  const request: Promise<void> = (previous?.done ?? Promise.resolve()).then(async () => {
+    if (!get().pendingEdits[threadId]?.includes(edit)) return;
+    const { thread } = await client().request("threads.update", { threadId, ...patch });
+    if (get().pendingEdits[threadId]?.includes(edit)) mergeSummaries([thread]);
+  });
+  const edit: PendingEdit = { patch, done: request.catch(() => undefined) };
+  set({ pendingEdits: { ...current, [threadId]: [...queue, edit] } });
+  const action = patch.archived === undefined ? (patch.title === undefined ? "pin" : "rename")
+    : patch.archived ? "archive" : "unarchive";
+  requestAnimationFrame(() => {
+    console.debug("threads.update", action, "next frame ms", Math.round(performance.now() - start));
+  });
+  try {
+    await request;
+  } finally {
+    const pendingEdits = { ...get().pendingEdits };
+    const remaining = pendingEdits[threadId]?.filter((entry) => entry !== edit);
+    if (remaining?.length) pendingEdits[threadId] = remaining;
+    else delete pendingEdits[threadId];
+    set({ pendingEdits });
+    const elapsed = performance.now() - start;
+    if (elapsed >= 100) console.debug("threads.update", action, "settled ms", Math.round(elapsed));
+  }
+}
+
 function mergeSummaries(threads: ThreadSummary[]) {
   threads = threads.filter((thread) => !isExcludedCodexThread(thread));
   if (threads.length === 0) return;
@@ -614,8 +689,10 @@ function handleEvent(event: ServerEvent) {
       const draftNotices = { ...get().draftNotices };
       const unconfirmedDrafts = { ...get().unconfirmedDrafts };
       const open = { ...get().open };
+      const pendingEdits = { ...get().pendingEdits };
       let unreadChanged = false;
       for (const id of event.data.threadIds) {
+        delete pendingEdits[id];
         delete threads[id];
         delete sideDrafts[id];
         delete open[id];
@@ -630,7 +707,7 @@ function handleEvent(event: ServerEvent) {
           unreadChanged = true;
         }
       }
-      set({ threads, sideDrafts, drafts, draftNotices, unconfirmedDrafts, open, ...(unreadChanged ? { unreadCompleted } : {}) });
+      set({ threads, pendingEdits, sideDrafts, drafts, draftNotices, unconfirmedDrafts, open, ...(unreadChanged ? { unreadCompleted } : {}) });
       const removed = new Set(event.data.threadIds);
       const key = event.data.threadIds[0];
       if (key) persistDrafts(key, undefined, removed);
@@ -1926,10 +2003,9 @@ export const actions = {
     }
   },
 
-  async updateThread(threadId: string, patch: { title?: string; archived?: boolean; pinned?: boolean }): Promise<boolean> {
+  async updateThread(threadId: string, patch: ThreadPatch): Promise<boolean> {
     try {
-      const { thread } = await client().request("threads.update", { threadId, ...patch });
-      mergeSummaries([thread]);
+      await saveThreadEdit(threadId, patch);
       return true;
     } catch (error) {
       toast.error(errorMessage(error));
@@ -2154,8 +2230,7 @@ export const actions = {
     let firstError: string | null = null;
     for (const threadId of threadIds) {
       try {
-        const { thread } = await client().request("threads.update", { threadId, archived });
-        mergeSummaries([thread]);
+        await saveThreadEdit(threadId, { archived });
       } catch (error) {
         failed.push(threadId);
         firstError ??= errorMessage(error);

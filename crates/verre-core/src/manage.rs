@@ -5,7 +5,7 @@
 use std::{
     path::Path,
     sync::{atomic::Ordering, Arc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use verre_agent_api::{Agent, Result};
@@ -47,13 +47,33 @@ impl Core {
         self: &Arc<Self>,
         params: ThreadUpdateParams,
     ) -> Result<ThreadSummary> {
-        let _change = self.history_edits.write().await;
-        self.apply_thread_update(params).await
+        let started = Instant::now();
+        let action = match params.archived {
+            Some(true) => "archive",
+            Some(false) => "unarchive",
+            None if params.title.is_some() => "rename",
+            None => "pin",
+        };
+        let guard = self.edit_history(&params.thread_id).await;
+        let wait = started.elapsed();
+        let mut native = Duration::ZERO;
+        let result = self.apply_thread_update(params, &mut native).await;
+        drop(guard);
+        let total = started.elapsed();
+        if total >= Duration::from_millis(100) || result.is_err() {
+            self.home.log(&format!(
+                "threads.update {action} ok={} total={}ms wait={}ms native={}ms local={}ms",
+                result.is_ok(), total.as_millis(), wait.as_millis(), native.as_millis(),
+                total.saturating_sub(wait + native).as_millis()
+            ));
+        }
+        result
     }
 
     async fn apply_thread_update(
         self: &Arc<Self>,
         mut params: ThreadUpdateParams,
+        native: &mut Duration,
     ) -> Result<ThreadSummary> {
         let title = params
             .title
@@ -73,26 +93,37 @@ impl Core {
                 if rename.is_some() || archive.is_some() {
                     self.check_agent_enabled(&summary.agent_id)?;
                     if archive.is_some() || !agent.manages_attached_sessions() {
-                        self.release_for_change(&summary.id).await?;
+                        let start = Instant::now();
+                        let released = self.release_for_change(&summary.id).await;
+                        *native += start.elapsed();
+                        released?;
                     }
                     let cwd = summary.cwd.as_deref().map(Path::new);
                     if let Some(title) = rename {
+                        let start = Instant::now();
                         let renamed = self
                             .user_agent_call_on(&registry, &summary.agent_id, || {
                                 agent.rename(&summary.native_id, cwd, title)
                             })
                             .await;
+                        *native += start.elapsed();
                         match renamed {
                             Ok(()) => {}
                             Err(error)
                                 if agent.manages_attached_sessions()
                                     && error.message.starts_with("Unsupported control request") =>
                             {
-                                self.release_for_change(&summary.id).await?;
-                                self.user_agent_call_on(&registry, &summary.agent_id, || {
-                                    agent.rename(&summary.native_id, cwd, title)
-                                })
-                                .await?;
+                                let retry = Instant::now();
+                                let renamed = async {
+                                    self.release_for_change(&summary.id).await?;
+                                    self.user_agent_call_on(&registry, &summary.agent_id, || {
+                                        agent.rename(&summary.native_id, cwd, title)
+                                    })
+                                    .await
+                                }
+                                .await;
+                                *native += retry.elapsed();
+                                renamed?;
                             }
                             Err(error) => return Err(error),
                         }
@@ -119,10 +150,13 @@ impl Core {
                         native_id_changed = Some(summary.id.clone());
                     }
                     if let Some(archived) = archive {
-                        self.user_agent_call_on(&registry, &summary.agent_id, || {
+                        let archive_start = Instant::now();
+                        let result = self.user_agent_call_on(&registry, &summary.agent_id, || {
                             agent.set_archived(&summary.native_id, cwd, archived)
                         })
-                        .await?;
+                        .await;
+                        *native += archive_start.elapsed();
+                        result?;
                         self.store.set_archived(&summary.id, archived)?;
                         self.session_change_gen.fetch_add(1, Ordering::AcqRel);
                         if self.home.read_state(|state| {
@@ -183,8 +217,8 @@ impl Core {
         .await
         .map_err(internal)??;
         for candidate in native {
-            let _change = self.history_edits.write().await;
             let id = candidate.id;
+            let _change = self.edit_history(&id).await;
             let attempt = async {
                 let current = self.overlay(self.known_summary(&id)?);
                 if current.pinned
@@ -194,12 +228,15 @@ impl Core {
                 {
                     return Err(crate::bad_request("Conversation changed during archive"));
                 }
-                self.apply_thread_update(ThreadUpdateParams {
-                    thread_id: id.clone(),
-                    archived: Some(true),
-                    title: None,
-                    pinned: None,
-                })
+                self.apply_thread_update(
+                    ThreadUpdateParams {
+                        thread_id: id.clone(),
+                        archived: Some(true),
+                        title: None,
+                        pinned: None,
+                    },
+                    &mut Duration::default(),
+                )
                 .await
             }
             .await;
@@ -346,7 +383,7 @@ impl Core {
                         Err(error) => return Err(error),
                     }
                 };
-                let _change = core.history_edits.write().await;
+                let _change = core.edit_history(&summary.id).await;
                 if skip() || has_name().await? || skip() {
                     return Ok(());
                 }
@@ -607,6 +644,27 @@ mod tests {
     fn shown(core: &Core) -> String {
         core.overlay(core.store.get("codex:native").unwrap().unwrap())
             .title
+    }
+
+    #[tokio::test]
+    async fn history_edits_are_ordered_only_within_the_same_thread() {
+        let (_dir, core, _) = setup(SessionManagement::default(), false);
+        let _other = core.edit_history("codex:unrelated").await;
+        let slot = core.history_slot("codex:native");
+        let before = *slot.lock().await;
+        let held = core.edit_history("codex:native").await;
+        let rename = core.update_thread_everywhere(rename("Renamed"));
+        tokio::pin!(rename);
+        assert!(tokio::time::timeout(Duration::from_millis(20), &mut rename)
+            .await
+            .is_err());
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(2), rename)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(shown(&core), "Renamed");
+        assert_ne!(*slot.lock().await, before);
     }
 
     #[tokio::test]

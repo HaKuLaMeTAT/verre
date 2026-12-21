@@ -41,7 +41,7 @@ import { ariaShortcut, formatShortcut, useBinding } from "~/lib/keyboard";
 import { cn, copyText } from "~/lib/utils";
 import { RpcFailure } from "~/api/protocol";
 import { type SidebarScope, setManualProjectOrder, setSidebarGroupOpen, setSidebarScope, THREAD_SOURCES, usePrefs } from "~/state/prefs";
-import { actions, hasUnseenFailure, hiddenProjectKeys, isCatalogStub, needsThreadAttention, useCanManageHost, useIsLocalDesktop, useStore } from "~/state/store";
+import { actions, hasUnseenFailure, hiddenProjectKeys, isCatalogStub, needsThreadAttention, useCanManageHost, useDisplayedThreads, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { UsageOverviewButton } from "../chat/RateLimits";
@@ -936,7 +936,7 @@ function FilterMenu() {
   const filters = useStore((s) => s.filters);
   const agents = useStore((s) => s.agents);
   const settings = useStore((s) => s.settings);
-  const threads = useStore((s) => s.threads);
+  const threads = useDisplayedThreads();
   const scope = usePrefs((s) => s.sidebarScope);
   const hiddenCount = useStore((s) => s.projects.filter((p) => p.hidden).length);
   const threadAgents = useMemo(() => new Set(Object.values(threads).map((thread) => thread.agentId)), [threads]);
@@ -1054,7 +1054,7 @@ export function SidebarContent() {
   const chromeClass = useHeaderChromeClass("sidebar");
   const brand = useSidebarBrand();
   const projects = useStore((s) => s.projects);
-  const threads = useStore((s) => s.threads);
+  const threads = useDisplayedThreads();
   const unreadCompleted = useStore((s) => s.unreadCompleted);
   const worktrees = useStore((s) => s.worktrees);
   const filters = useStore((s) => s.filters);

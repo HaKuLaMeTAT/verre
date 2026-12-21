@@ -765,6 +765,11 @@ impl Thread {
         self.state.lock().unwrap().summary.updated_at
     }
 
+    pub(crate) fn dirty_history_id(&self) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        state.index_dirty.then(|| state.summary.id.clone())
+    }
+
     pub(crate) fn history_reload_needed(&self) -> bool {
         self.state.lock().unwrap().history_reload_needed
     }
@@ -792,7 +797,7 @@ impl Thread {
         if !state.index_dirty {
             return None;
         }
-        // During streaming a full projection replaces all search documents. Keep
+        // During streaming a full projection still scans the transcript. Keep
         // the dirty bit until the next checkpoint or the first tick after idle.
         if state.active() && state.last_live_projection.is_some_and(|at| at.elapsed() < Duration::from_secs(8)) {
             return None;
@@ -1861,16 +1866,16 @@ impl Thread {
     }
 
     pub(crate) async fn rollback(&self, params: &ThreadRollbackParams) -> Result<ThreadOpenResult> {
+        let core = self.core();
+        let _history_guard = core.edit_history(&params.thread_id).await;
         let _operation = self.operations.lock().await;
         let summary = self.state.lock().unwrap().editable_history()?;
-        let core = self.core();
         core.check_agent_enabled(&summary.agent_id)?;
         let registry = core.registry();
         let agent = registry.get(&summary.agent_id)?;
         if !agent.history_edit_capabilities().rollback_conversation {
             return Err(bad_request("Agent does not support conversation rollback"));
         }
-        let _history_guard = core.history_edits.write().await;
         let (session, last_seen_native_id) = {
             let state = self.state.lock().unwrap();
             state.check_rollback(params)?;
@@ -1922,6 +1927,7 @@ impl Thread {
             })
             .await?;
         }
+        core.session_change_gen.fetch_add(1, Ordering::AcqRel);
         if let Err(error) = core.home.change_state(|state| {
             state
                 .threads
@@ -1939,6 +1945,9 @@ impl Thread {
     }
 
     async fn retry_history_reload(&self) -> Result<()> {
+        let core = self.core();
+        let id = self.state.lock().unwrap().summary.id.clone();
+        let _history_guard = core.edit_history(&id).await;
         let _operation = self.operations.lock().await;
         let summary = {
             let state = self.state.lock().unwrap();
@@ -1947,8 +1956,6 @@ impl Thread {
             }
             state.summary.clone()
         };
-        let core = self.core();
-        let _history_guard = core.history_edits.write().await;
         self.reload_after_rollback(&summary).await
     }
 

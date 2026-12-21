@@ -59,7 +59,7 @@ struct Synced {
     scanned: usize,
     indexed: usize,
     failed: usize,
-    queue: Vec<(ThreadSummary, String)>,
+    queue: Vec<(ThreadSummary, String, String)>,
     protocol: bool,
     protocol_error: Option<verre_agent_api::AgentError>,
     failures: Vec<(String, String)>,
@@ -69,7 +69,7 @@ struct Synced {
 #[derive(Default)]
 struct WatchState {
     epoch: u64,
-    queue: Vec<(ThreadSummary, String)>,
+    queue: Vec<(ThreadSummary, String, String)>,
     queue_protocol: bool,
     scanned: usize,
     total: usize,
@@ -716,7 +716,7 @@ impl Core {
                     mark == file.mark || mark.strip_suffix("|verre") == Some(file.mark.as_str())
                 })
             }) {
-                let (_, indexed) = known.remove(&thread_id).unwrap_or_default();
+                let (source, indexed) = known.remove(&thread_id).unwrap_or_default();
                 let content = file.mark;
                 match indexed {
                     Some(indexed) if indexed == content => synced.scanned += 1,
@@ -727,7 +727,7 @@ impl Core {
                     _ if failed_before.get(&thread_id) == Some(&content) => synced.scanned += 1,
                     _ => {
                         if let Some(thread) = self.store.get(&thread_id)? {
-                            synced.queue.push((thread, content));
+                            synced.queue.push((thread, content, source.unwrap_or_default()));
                         }
                     }
                 }
@@ -791,7 +791,7 @@ impl Core {
                 let mark = entry.mark.clone();
                 let hint = entry.hint;
                 let thread = entry.thread.clone();
-                let _edit_guard = self.history_edits.read().await;
+                let _edit_guard = self.edit_history(&thread.id).await;
                 if self.session_change_gen.load(Ordering::Acquire) != change_gen {
                     self.request_history_refresh();
                     return Ok(Synced::default());
@@ -815,7 +815,7 @@ impl Core {
                     synced.scanned += 1;
                 }
                 _ if failed_before.get(&entry.thread.id) == Some(&content) => synced.scanned += 1,
-                _ => synced.queue.push((entry.thread, content)),
+                _ => synced.queue.push((entry.thread, content, entry.mark)),
             }
         }
         if !retag.is_empty() {
@@ -829,7 +829,7 @@ impl Core {
                 .filter(|id| self.sessions.get(id).is_none())
                 .collect();
             if !removed.is_empty() {
-                let _edit_guard = self.history_edits.read().await;
+                let _edit_guard = self.history_edits.write().await;
                 if self.session_change_gen.load(Ordering::Acquire) != change_gen {
                     self.request_history_refresh();
                     return Ok(Synced::default());
@@ -843,7 +843,7 @@ impl Core {
         #[cfg(feature = "acp")]
         if let Some(root) = paths.first().filter(|_| id == "deepseek").cloned() {
             let store = self.store.clone();
-            let _edit_guard = self.history_edits.read().await;
+            let _edit_guard = self.history_edits.write().await;
             if self.session_change_gen.load(Ordering::Acquire) != change_gen {
                 self.request_history_refresh();
                 return Ok(Synced::default());
@@ -866,7 +866,7 @@ impl Core {
             changes.upserted.extend(archive_changes);
         }
         self.publish_history(changes);
-        synced.queue.sort_unstable_by_key(|(thread, _)| {
+        synced.queue.sort_unstable_by_key(|(thread, _, _)| {
             (
                 self.sessions.get(&thread.id).is_none(),
                 std::cmp::Reverse(thread.updated_at),
@@ -893,20 +893,19 @@ impl Core {
         let queue = std::mem::take(&mut synced.queue);
         let mut queue = queue.into_iter();
         let mut first = true;
-        while let Some((thread, mark)) = queue.next() {
+        while let Some((thread, mark, source)) = queue.next() {
             if !first && budget.is_some_and(|budget| started.elapsed() >= budget) {
-                synced.queue.push((thread, mark));
+                synced.queue.push((thread, mark, source));
                 synced.queue.extend(queue);
                 self.progress(id, synced.scanned, synced.total, false);
                 return Ok(());
             }
             first = false;
-            let change_gen = self.session_change_gen.load(Ordering::Acquire);
-            let _history_guard = if agent.history_edit_capabilities().rollback_conversation {
-                Some(self.history_edits.read().await)
-            } else {
-                None
-            };
+            // The input may be large. Only serialize its final publication with
+            // edits to the same thread, and discard a read that crossed an edit.
+            let slot = self.history_slot(&thread.id);
+            let version = *slot.lock().await;
+            let read_start = Instant::now();
             if self
                 .sessions
                 .get(&thread.id)
@@ -929,13 +928,25 @@ impl Core {
             };
             match read {
                 Ok(Ok(Some(transcript))) => {
-                    let _index_guard = if _history_guard.is_none() {
-                        Some(self.history_edits.read().await)
-                    } else {
-                        None
-                    };
-                    if self.session_change_gen.load(Ordering::Acquire) != change_gen {
-                        self.request_history_refresh();
+                    let read_time = read_start.elapsed();
+                    let snapshot = thread.clone();
+                    let store = self.store.clone();
+                    let (projection, transcript, prefix) = blocking(move || {
+                        let projection = Projection::from_history(&snapshot, &transcript.items);
+                        let prefix = store.document_prefix(&snapshot.id, &projection.messages)?;
+                        Ok((projection, transcript, prefix))
+                    })
+                    .await?;
+                    let prepared = read_start.elapsed();
+                    let _barrier = self.history_edits.read().await;
+                    let mut current = slot.lock().await;
+                    let locked = read_start.elapsed();
+                    if *current != version
+                        || !self.store.needs_index(&thread.id, &source, &mark)?
+                        || self.sessions.get(&thread.id).is_some_and(|actor| {
+                            actor.is_live() || actor.history_reload_needed() || actor.dirty_history_id().is_some()
+                        })
+                    {
                         synced.scanned += 1;
                         continue;
                     }
@@ -945,13 +956,19 @@ impl Core {
                     };
                     let title = self.overlay(saved.clone()).title;
                     let store = self.store.clone();
-                    let (changes, transcript) = blocking(move || {
-                        let projection = Projection::from_history(&saved, &transcript.items);
-                        let changes = store.index(&saved, Some(&mark), &projection, &title)?;
-                        Ok((changes, transcript))
+                    let changes = blocking(move || {
+                        store.index_prepared(&saved, Some(&mark), &projection, &title, prefix)
                     })
                     .await?;
-                    drop(_index_guard);
+                    *current += 1;
+                    let elapsed = read_start.elapsed();
+                    if elapsed >= Duration::from_millis(250) {
+                        self.home.log(&format!(
+                            "History index {id} read={}ms prepare={}ms wait={}ms store={}ms",
+                            read_time.as_millis(), (prepared - read_time).as_millis(),
+                            (locked - prepared).as_millis(), (elapsed - locked).as_millis()
+                        ));
+                    }
                     self.publish_history(changes);
                     if let Some(actor) = self.sessions.get(&thread.id) {
                         actor.refresh_history(
@@ -1177,7 +1194,13 @@ impl Core {
         loop {
             interval.tick().await;
             for actor in self.sessions.snapshot() {
+                let Some(id) = actor.dirty_history_id() else { continue };
                 let _history_guard = self.history_edits.read().await;
+                let Ok(mut slot) = self.history_slot(&id).try_lock_owned() else { continue };
+                if !self.sessions.get(&id).is_some_and(|live| Arc::ptr_eq(&live, &actor)) {
+                    continue;
+                }
+                *slot += 1;
                 let store = self.store.clone();
                 let core = self.clone();
                 match blocking(move || {
@@ -2783,7 +2806,7 @@ mod tests {
         );
         state
             .queue
-            .push((summary("kiro", record("queued")), "mark".into()));
+            .push((summary("kiro", record("queued")), "mark".into(), "source".into()));
         assert_eq!(
             state.step(&protocol_only, at(1)),
             Step::Drain { protocol: false }
@@ -2873,6 +2896,7 @@ mod tests {
         listing: Mutex<Vec<SessionRecord>>,
         listed: std::sync::atomic::AtomicUsize,
         reads: std::sync::atomic::AtomicUsize,
+        resume_read: tokio::sync::Notify,
     }
 
     impl CountingAgent {
@@ -2882,6 +2906,7 @@ mod tests {
                 listing: Mutex::new(records),
                 listed: Default::default(),
                 reads: Default::default(),
+                resume_read: Default::default(),
             })
         }
 
@@ -2935,6 +2960,9 @@ mod tests {
 
         async fn read(&self, id: &str, _: Option<&Path>) -> Result<Transcript> {
             self.reads.fetch_add(1, Ordering::SeqCst);
+            if id == "paused" {
+                self.resume_read.notified().await;
+            }
             if id.starts_with("no-replay") {
                 return Err(AgentError::new(ErrorCode::NotResumable, "no replay"));
             }
@@ -2991,6 +3019,50 @@ mod tests {
             [item] if matches!(&item.kind, ItemKind::Notice { text, .. }
                 if text.contains("You can still continue"))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_slow_index_read_cannot_publish_across_an_edit_or_a_catalog_change() {
+        let root = tempfile::tempdir().unwrap();
+        let counted = CountingAgent::new("kiro", Vec::new());
+        let agent: Arc<dyn Agent> = counted.clone();
+        let registry = Registry::new([agent.clone()]).unwrap();
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let core = Core::new(home, registry);
+        let registry = core.registry();
+        let mut batch = Synced {
+            protocol: true,
+            total: 4,
+            ..Default::default()
+        };
+        for id in ["paused", "changed", "deleted", "current"] {
+            let thread = summary("kiro", record(id));
+            if id != "deleted" {
+                let mark = if id == "changed" { "newer" } else { "source" };
+                core.store.mark(&thread, None, mark, id).unwrap();
+            }
+            batch.queue.push((thread, "content".into(), "source".into()));
+        }
+
+        let edit = async {
+            while counted.reads() == 0 {
+                tokio::task::yield_now().await;
+            }
+            let _edit = core.edit_history("kiro:paused").await;
+            counted.resume_read.notify_one();
+        };
+        let drain = core.drain(&registry, &agent, &mut batch, None);
+        let (result, _) = time::timeout(Duration::from_secs(5), async {
+            tokio::join!(drain, edit)
+        })
+        .await
+        .unwrap();
+        result.unwrap();
+        assert_eq!(batch.indexed, 1);
+        assert!(core.store.needs_index("kiro:paused", "source", "content").unwrap());
+        assert!(core.store.needs_index("kiro:changed", "newer", "content").unwrap());
+        assert!(core.store.get("kiro:deleted").unwrap().is_none());
+        assert!(!core.store.needs_index("kiro:current", "source", "content").unwrap());
     }
 
     #[tokio::test]

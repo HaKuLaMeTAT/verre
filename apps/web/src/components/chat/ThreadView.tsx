@@ -30,7 +30,7 @@ import { basename, tildePath } from "~/lib/format";
 import { copyThreadAsMarkdown, exportThreadAsMarkdown } from "~/lib/exportThread";
 import { formatShortcut, useBinding } from "~/lib/keyboard";
 import { cn, copyText } from "~/lib/utils";
-import { type OpenThread, actions, canAskSide, useIsLocalDesktop, useStore } from "~/state/store";
+import { type OpenThread, actions, canAskSide, useDisplayedThread, useDisplayedThreads, useIsLocalDesktop, useStore } from "~/state/store";
 import { rememberAgentOption, usePrefs } from "~/state/prefs";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
@@ -59,7 +59,7 @@ const MAX_AUTO_RETRIES = 2;
 export function ThreadView({ threadId }: { threadId: string }) {
   const t = useT();
   const thread = useStore((s) => s.open[threadId]);
-  const summary = useStore((s) => s.threads[threadId] ?? s.open[threadId]?.summary);
+  const summary = useDisplayedThread(threadId);
   const [failure, setFailure] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
   const [autoRetries, setAutoRetries] = useState(0);
@@ -262,7 +262,7 @@ function InlineTitle({ threadId, title, editing, onEditingChange }: { threadId: 
 }
 
 function useChildren(threadId: string) {
-  const threads = useStore((s) => s.threads);
+  const threads = useDisplayedThreads();
   return useMemo(() => Object.values(threads).filter((thread) => thread.parent?.threadId === threadId), [threads, threadId]);
 }
 
@@ -359,7 +359,7 @@ function OpenMenu({ cwd }: { cwd: string }) {
 function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; threadId: string }) {
   const t = useT();
   const rawLogShortcut = formatShortcut(useBinding("rawLog"));
-  const summary = useStore((s) => s.threads[threadId] ?? s.open[threadId]?.summary)!;
+  const summary = useDisplayedThread(threadId)!;
   const agent = useStore((s) => s.agents.find((a) => a.id === summary.agentId));
   const home = useStore((s) => s.app?.homeDir);
   const app = useStore((s) => s.app);
@@ -568,7 +568,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
 
 function ThreadComposer({ thread }: { thread: OpenThread }) {
   const t = useT();
-  const summary = useStore((s) => s.threads[thread.summary.id] ?? thread.summary);
+  const summary = useDisplayedThread(thread.summary.id) ?? thread.summary;
   const agent = useStore((s) => s.agents.find((a) => a.id === summary.agentId));
   const app = useStore((s) => s.app);
   const projects = useStore((s) => s.projects);

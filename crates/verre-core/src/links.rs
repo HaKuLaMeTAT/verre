@@ -220,6 +220,9 @@ impl Projection {
                 projection.calls.push(call);
             }
         }
+        // Call matching walks back from the newest item. Store search messages
+        // oldest first so appending a turn preserves the indexed prefix.
+        projection.messages.reverse();
         projection
     }
 

@@ -107,7 +107,7 @@ import {
   setUsageDisplay,
   usePrefs,
 } from "~/state/prefs";
-import { type SettingsSection, actions, useCanManageHost, useIsLocalDesktop, useStore } from "~/state/store";
+import { type SettingsSection, actions, useCanManageHost, useDisplayedThreads, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { FolderBrowser } from "../FolderBrowser";
@@ -1873,7 +1873,7 @@ function SubTitle({ children, first }: { children: ReactNode; first?: boolean })
 
 function ArchivedThreads() {
   const t = useT();
-  const threads = useStore((s) => s.threads);
+  const threads = useDisplayedThreads();
   const more = useStore((s) => s.threadsCursor);
   const loading = useStore((s) => s.loadingMore);
   const [query, setQuery] = useState("");

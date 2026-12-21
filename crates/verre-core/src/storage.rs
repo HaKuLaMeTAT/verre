@@ -89,11 +89,22 @@ pub(crate) struct SearchScope<'a> {
     pub include_internal: bool,
 }
 
-pub(crate) struct Index(Mutex<Connection>, bool, Option<Mutex<Connection>>);
+struct Readers {
+    interactive: Mutex<Connection>,
+    indexing: Mutex<Connection>,
+}
+
+pub(crate) struct Index(Mutex<Connection>, bool, Option<Readers>);
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DocumentPrefix {
+    keep: usize,
+    last: i64,
+}
 
 impl Drop for Index {
     fn drop(&mut self) {
-        // Close the read-only connection first so the writer is the last handle and SQLite
+        // Close the read-only connections first so the writer is the last handle and SQLite
         // checkpoints and removes the WAL cleanly on shutdown.
         self.2.take();
     }
@@ -191,15 +202,18 @@ impl Index {
         };
         // Home holds the exclusive directory lock. Clear the previous run's live rows
         // in SCHEMA so the WAL reader sees the same attached sessions as the writer.
-        let reader = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(internal)?;
-        reader
-            .busy_timeout(Duration::from_secs(5))
-            .map_err(internal)?;
-        reader
-            .execute_batch("PRAGMA temp_store = MEMORY;")
-            .map_err(internal)?;
-        Ok(Self(Mutex::new(conn), true, Some(Mutex::new(reader))))
+        let open_reader = || -> Result<Mutex<Connection>> {
+            let reader = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(internal)?;
+            reader.busy_timeout(Duration::from_secs(5)).map_err(internal)?;
+            reader.execute_batch("PRAGMA temp_store = MEMORY;").map_err(internal)?;
+            Ok(Mutex::new(reader))
+        };
+        let readers = Readers {
+            interactive: open_reader()?,
+            indexing: open_reader()?,
+        };
+        Ok(Self(Mutex::new(conn), true, Some(readers)))
     }
 
     /// Rebuilds the file when at least 64 MiB and a quarter of it are pages SQLite freed but
@@ -234,7 +248,7 @@ impl Index {
     }
 
     fn reader(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.2.as_ref().unwrap_or(&self.0).lock().unwrap()
+        self.2.as_ref().map_or(&self.0, |r| &r.interactive).lock().unwrap()
     }
 
     pub fn get(&self, id: &str) -> Result<Option<ThreadSummary>> {
@@ -405,6 +419,16 @@ impl Index {
         })
     }
 
+    pub(crate) fn needs_index(&self, id: &str, source: &str, content: &str) -> Result<bool> {
+        self.reader()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND mark=?2 AND indexed IS NOT ?3)",
+                params![id, source, content],
+                |row| row.get(0),
+            )
+            .map_err(internal)
+    }
+
     pub fn mark(
         &self,
         thread: &ThreadSummary,
@@ -415,6 +439,35 @@ impl Index {
         self.change(thread, Some((hint, mark)), None, title, None)
     }
 
+    // Comparing thousands of FTS rows can take longer than writing the tail.
+    // Use a separate WAL snapshot so neither reads nor writes from the UI wait.
+    pub(crate) fn document_prefix(
+        &self,
+        id: &str,
+        messages: &[IndexedMessage],
+    ) -> Result<DocumentPrefix> {
+        let conn = self.2.as_ref().map_or(&self.0, |r| &r.indexing).lock().unwrap();
+        let mut prefix = DocumentPrefix::default();
+        let mut stmt = conn.prepare_cached(
+            "SELECT d.row_id,i.item,m.body FROM documents d
+             LEFT JOIN message_items i ON i.row_id=d.row_id AND i.thread=d.thread
+             LEFT JOIN messages m ON m.rowid=d.row_id AND m.thread=d.thread
+             WHERE d.thread=?1 AND d.row_id>0 ORDER BY d.row_id",
+        ).map_err(internal)?;
+        let mut rows = stmt.query([id]).map_err(internal)?;
+        for msg in messages {
+            let Some(row) = rows.next().map_err(internal)? else { break };
+            if row.get_ref(1).map_err(internal)?.as_str().ok() != Some(msg.item_id.as_str())
+                || row.get_ref(2).map_err(internal)?.as_str().ok() != Some(tokenize(&msg.text).as_str())
+            {
+                break;
+            }
+            prefix.last = row.get(0).map_err(internal)?;
+            prefix.keep += 1;
+        }
+        Ok(prefix)
+    }
+
     pub fn index(
         &self,
         thread: &ThreadSummary,
@@ -422,7 +475,21 @@ impl Index {
         projection: &Projection,
         title: &str,
     ) -> Result<Changes> {
-        self.change(thread, None, Some((mark, projection)), title, None)
+        let prefix = self.document_prefix(&thread.id, &projection.messages)?;
+        self.index_prepared(thread, mark, projection, title, prefix)
+    }
+
+    // The caller holds the thread slot, or revalidates its revision after
+    // preparing the prefix. The writer only has to apply the changed suffix.
+    pub(crate) fn index_prepared(
+        &self,
+        thread: &ThreadSummary,
+        mark: Option<&str>,
+        projection: &Projection,
+        title: &str,
+        prefix: DocumentPrefix,
+    ) -> Result<Changes> {
+        self.change(thread, None, Some((mark, projection, prefix)), title, None)
     }
 
     /// Indexes a projection that covers only part of a live thread, because its agent could not
@@ -435,7 +502,13 @@ impl Index {
         projection: &Projection,
         title: &str,
     ) -> Result<Changes> {
-        self.change(thread, None, Some((None, projection)), title, Some(part))
+        self.change(
+            thread,
+            None,
+            Some((None, projection, DocumentPrefix::default())),
+            title,
+            Some(part),
+        )
     }
 
     /// Records that already indexed transcripts match these content marks, without re-reading
@@ -474,7 +547,7 @@ impl Index {
         &self,
         thread: &ThreadSummary,
         native: Option<(Option<&str>, &str)>,
-        projection: Option<(Option<&str>, &Projection)>,
+        projection: Option<(Option<&str>, &Projection, DocumentPrefix)>,
         title: &str,
         part: Option<&str>,
     ) -> Result<Changes> {
@@ -500,8 +573,8 @@ impl Index {
             });
         let chosen = deepseek.as_ref().unwrap_or(chosen);
         let new_calls = projection
-            .filter(|(mark, _)| mark.is_none() || !chosen.live)
-            .map(|(_, projection)| call_rows(&projection.calls))
+            .filter(|(mark, _, _)| mark.is_none() || !chosen.live)
+            .map(|(_, projection, _)| call_rows(&projection.calls))
             .transpose()?;
         let new_calls = match new_calls {
             Some(rows) if part.is_some() => Some(rows.merged(stored_call_rows(&tx, &thread.id)?)),
@@ -545,7 +618,7 @@ impl Index {
             )
             .map_err(internal)?;
         }
-        if let Some((mark, projection)) = projection {
+        if let Some((mark, projection, prefix)) = projection {
             if mark.is_none() || !chosen.live {
                 tx.execute(
                     "UPDATE threads SET prompt=CASE WHEN ?4 THEN coalesce(prompt,?2) ELSE ?2 END,
@@ -553,7 +626,7 @@ impl Index {
                     params![thread.id, projection.prompt, mark, part.is_some()],
                 )
                 .map_err(internal)?;
-                replace_documents(&tx, &thread.id, mark, &projection.messages, part)?;
+                replace_documents(&tx, &thread.id, mark, &projection.messages, part, prefix)?;
                 if let Some(rows) = new_calls.as_ref().filter(|_| calls_changed) {
                     tx.execute("DELETE FROM calls WHERE parent=?1", [&thread.id])
                         .map_err(internal)?;
@@ -1093,31 +1166,44 @@ fn replace_documents(
     mark: Option<&str>,
     messages: &[IndexedMessage],
     part: Option<&str>,
+    prefix: DocumentPrefix,
 ) -> Result<()> {
+    let DocumentPrefix { keep, last } = prefix;
     if let Some(part) = part {
         conn.execute(
             "DELETE FROM messages WHERE rowid IN
              (SELECT row_id FROM message_items WHERE thread=?1 AND mark=?2)",
             [id, part],
-        )
-        .map_err(internal)?;
+        ).map_err(internal)?;
         conn.execute(
             "DELETE FROM documents WHERE thread=?1 AND row_id IN
              (SELECT row_id FROM message_items WHERE thread=?1 AND mark=?2)",
             [id, part],
-        )
-        .map_err(internal)?;
+        ).map_err(internal)?;
         conn.execute(
             "DELETE FROM message_items WHERE thread=?1 AND mark=?2",
             [id, part],
-        )
-        .map_err(internal)?;
+        ).map_err(internal)?;
     } else {
-        conn.execute("DELETE FROM messages WHERE rowid IN (SELECT row_id FROM documents WHERE thread=?1 AND row_id>0)", [id]).map_err(internal)?;
-        conn.execute("DELETE FROM documents WHERE thread=?1 AND row_id>0", [id])
+        conn.execute(
+            "DELETE FROM messages WHERE rowid IN
+             (SELECT row_id FROM documents WHERE thread=?1 AND row_id>?2)",
+            params![id, last],
+        ).map_err(internal)?;
+        conn.execute("DELETE FROM documents WHERE thread=?1 AND row_id>?2", params![id, last])
             .map_err(internal)?;
-        conn.execute("DELETE FROM message_items WHERE thread=?1", [id])
+        conn.execute("DELETE FROM message_items WHERE thread=?1 AND row_id>?2", params![id, last])
             .map_err(internal)?;
+        if keep != 0 {
+            // Search targets must refer to the current content mark, even for retained rows.
+            conn.execute(
+                "UPDATE message_items SET mark=?2 WHERE thread=?1 AND mark IS NOT ?2",
+                params![id, mark],
+            ).map_err(internal)?;
+        }
+    }
+    if keep == messages.len() {
+        return Ok(());
     }
     let mark = part.or(mark);
     let mut row_id: i64 = conn
@@ -1127,23 +1213,20 @@ fn replace_documents(
             |row| row.get(0),
         )
         .map_err(internal)?;
-    for message in messages {
+    let mut body = conn.prepare_cached(
+        "INSERT INTO messages(rowid,thread,body) VALUES (?1,?2,?3)",
+    ).map_err(internal)?;
+    let mut document = conn.prepare_cached(
+        "INSERT INTO documents(thread,row_id) VALUES (?1,?2)",
+    ).map_err(internal)?;
+    let mut target = conn.prepare_cached(
+        "INSERT OR REPLACE INTO message_items(row_id,thread,item,mark) VALUES (?1,?2,?3,?4)",
+    ).map_err(internal)?;
+    for message in &messages[keep..] {
         row_id += 1;
-        conn.execute(
-            "INSERT INTO messages(rowid,thread,body) VALUES (?1,?2,?3)",
-            params![row_id, id, tokenize(&message.text)],
-        )
-        .map_err(internal)?;
-        conn.execute(
-            "INSERT INTO documents(thread,row_id) VALUES (?1,?2)",
-            params![id, row_id],
-        )
-        .map_err(internal)?;
-        conn.execute(
-            "INSERT OR REPLACE INTO message_items(row_id,thread,item,mark) VALUES (?1,?2,?3,?4)",
-            params![row_id, id, message.item_id, mark],
-        )
-        .map_err(internal)?;
+        body.execute(params![row_id, id, tokenize(&message.text)]).map_err(internal)?;
+        document.execute(params![id, row_id]).map_err(internal)?;
+        target.execute(params![row_id, id, message.item_id, mark]).map_err(internal)?;
     }
     Ok(())
 }
@@ -1857,6 +1940,46 @@ mod tests {
             [("codex:first".to_string(), Some("first:b".to_string()))]
         );
         assert!(search("\"bottom timeline\"").is_empty());
+
+        // A changed suffix must keep the prefix searchable with the new mark.
+        let row = || {
+            index.reader().query_row(
+                "SELECT row_id FROM message_items WHERE thread='codex:first' AND item='first:a'",
+                [],
+                |row| row.get::<_, i64>(0),
+            ).unwrap()
+        };
+        let prefix = row();
+        let items = [
+            ("first:a", "The timeline jitters at the bottom"),
+            ("first:b", "追加内容"),
+            ("first:c", "third line"),
+        ]
+        .map(|(id, text)| {
+            let kind = verre_proto::ItemKind::UserMessage {
+                content: vec![verre_proto::ContentBlock::Text { text: text.into() }],
+            };
+            (id, kind)
+        });
+        let mut projection = Projection::from_items(
+            &first,
+            items.iter().map(|(id, kind)| (*id, kind, None, None)),
+            None,
+        );
+        index.index(&first, Some("next"), &projection, &first.title).unwrap();
+        assert_eq!(row(), prefix);
+        assert!(search("抖动").is_empty());
+        assert_eq!(search("追加")[0].1.as_deref(), Some("first:b"));
+        assert_eq!(search("jitt")[0].1.as_deref(), Some("first:a"));
+        projection.messages.truncate(1);
+        index.index(&first, Some("short"), &projection, &first.title).unwrap();
+        assert_eq!(row(), prefix);
+        assert!(search("追加").is_empty());
+        assert!(search("third").is_empty());
+        projection.messages.clear();
+        index.index(&first, Some("empty"), &projection, &first.title).unwrap();
+        assert!(search("jitt").is_empty());
+        assert_eq!(search("timel").len(), 1);
     }
 
     #[test]

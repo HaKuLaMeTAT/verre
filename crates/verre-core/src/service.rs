@@ -45,7 +45,9 @@ pub struct Core {
     /// Why the index on disk could not open, so the one in use lives in memory.
     index_error: Option<String>,
     pub(crate) sessions: Sessions,
+    /// Exclusive only for operations spanning multiple threads (deletion and catalog sweeps).
     pub(crate) history_edits: tokio::sync::RwLock<()>,
+    history_slots: std::sync::Mutex<HashMap<String, std::sync::Weak<Mutex<u64>>>>,
     /// Bumped whenever a native rename, archive, or delete updates the store so an in-flight
     /// background scan does not write a stale snapshot over it.
     pub(crate) session_change_gen: AtomicU64,
@@ -127,6 +129,7 @@ impl Core {
             index_error,
             sessions: Sessions::default(),
             history_edits: tokio::sync::RwLock::default(),
+            history_slots: Default::default(),
             session_change_gen: AtomicU64::new(0),
             events: broadcast::channel(1024).0,
             detection: RwLock::new(Detection {
@@ -1502,6 +1505,30 @@ impl Core {
             threads: vec![overlaid],
         });
         self.push_thread_changed(&thread);
+    }
+
+    // Index readers retain the slot, not the lock, while parsing. Its generation
+    // detects edits across that gap without invalidating work for unrelated IDs.
+    pub(crate) fn history_slot(&self, id: &str) -> Arc<Mutex<u64>> {
+        let mut slots = self.history_slots.lock().unwrap();
+        if let Some(slot) = slots.get(id).and_then(std::sync::Weak::upgrade) {
+            return slot;
+        }
+        slots.retain(|_, slot| slot.strong_count() > 0);
+        let slot = Arc::new(Mutex::new(0));
+        slots.insert(id.to_owned(), Arc::downgrade(&slot));
+        slot
+    }
+
+    // Always acquire the catalog barrier, then this thread, then actor operations.
+    pub(crate) async fn edit_history(
+        &self,
+        id: &str,
+    ) -> (tokio::sync::RwLockReadGuard<'_, ()>, tokio::sync::OwnedMutexGuard<u64>) {
+        let barrier = self.history_edits.read().await;
+        let mut edit = self.history_slot(id).lock_owned().await;
+        *edit += 1;
+        (barrier, edit)
     }
 
     pub(crate) fn update_thread(&self, params: ThreadUpdateParams) -> Result<ThreadSummary> {

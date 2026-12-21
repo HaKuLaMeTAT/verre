@@ -33,7 +33,7 @@ import { binding, formatShortcut } from "~/lib/keyboard";
 import { cn } from "~/lib/utils";
 import { setTheme, setThemeId, usePrefs } from "~/state/prefs";
 import { BUILT_IN_THEMES, type BuiltInTheme, type CustomTheme, resolveTheme } from "~/styles/themes";
-import { actions, hiddenProjectKeys, isCatalogStub, isExcludedCodexThread, useHiddenFilter, useIsLocalDesktop, useStore } from "~/state/store";
+import { actions, hiddenProjectKeys, isCatalogStub, isExcludedCodexThread, useHiddenFilter, useDisplayedThreads, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "./AgentIcon";
 import { ThemeSwatchDot, themeDisplayName, usePreviewMode } from "./settings/ThemeStudio";
@@ -114,7 +114,7 @@ function Snippet({ html }: { html: string }) {
 export function CommandPalette() {
   const t = useT();
   const open = useStore((s) => s.paletteOpen);
-  const threads = useStore((s) => s.threads);
+  const threads = useDisplayedThreads();
   const openThreads = useStore((s) => s.open);
   const route = useStore((s) => s.route);
   const local = useIsLocalDesktop();
