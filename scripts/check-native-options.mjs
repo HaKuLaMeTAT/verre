@@ -235,6 +235,10 @@ function codex() {
     const schema = JSON.parse(readFileSync(join(dir, "codex_app_server_protocol.v2.schemas.json"), "utf8"));
     const fields = (name) => Object.keys(schema.definitions?.[name]?.properties ?? {});
     const request = new Set(Object.keys(CODEX_REQUIRED).flatMap(fields));
+    // Only some Codex builds expose this experimental field. Never send it.
+    const knownRequest = request.has("isolatedDynamicTools")
+      ? { ...CODEX_REQUEST_FIELDS, isolatedDynamicTools: "never: replaces the user's instructions, MCP and tools with host tools" }
+      : CODEX_REQUEST_FIELDS;
     const version = run("codex", ["--version"]).trim();
     console.log(version);
     let problems = 0;
@@ -247,7 +251,7 @@ function codex() {
     }
     return (
       problems +
-      compare("Codex request", request, CODEX_REQUEST_FIELDS) +
+      compare("Codex request", request, knownRequest) +
       compare("Codex model", new Set(fields("Model")), CODEX_MODEL_FIELDS) +
       surface(dir, version, schema.definitions)
     );

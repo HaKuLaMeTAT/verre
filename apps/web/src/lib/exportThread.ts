@@ -1,22 +1,24 @@
 import { client } from "~/api/client";
 import type { Item, ThreadSummary } from "~/api/types";
+import { copyableReplies, questionReplies } from "~/components/chat/questionForm";
 import { answerMarkdown } from "~/components/chat/math";
 import { saveBlob } from "./download";
 import { copyText } from "./utils";
 import { useStore } from "~/state/store";
 
-/** Fetches all older pages of a thread so export/copy never silently truncates long threads. */
+/** Fetches all older pages of a thread so export/copy never silently truncates long threads.
+ * A thread that is not open is read from its newest item without subscribing to it. */
 export async function loadAllThreadItems(threadId: string): Promise<Item[]> {
   const open = useStore.getState().open[threadId];
-  if (!open) throw new Error("Thread is not loaded");
-  const items = [...open.items];
+  const items = open ? [...open.items] : [];
   const seen = new Set(items.map((item) => item.id));
-  let before = items[0]?.ordinal;
-  let hasMore = open.hasMore;
+  let before = open ? items[0]?.ordinal : Number.MAX_SAFE_INTEGER;
+  let hasMore = open ? open.hasMore : true;
   while (hasMore) {
     if (before == null) throw new Error("Incomplete thread history");
     const page = await client().request("threads.items", { threadId, before, limit: 500 });
     const oldest = page.items[0]?.ordinal;
+    if (oldest == null && !open && !page.hasMore) break;
     if (oldest == null || oldest >= before) throw new Error("Thread history changed during export");
     for (const item of page.items) {
       if (seen.has(item.id)) continue;
@@ -92,6 +94,14 @@ export function formatThreadMarkdown(summary: ThreadSummary, items: Item[], agen
 
   for (const item of items) {
     if (item.type === "user_message") {
+      const block = item.content[0];
+      if (summary.agentId === "codex" && item.content.length === 1 && block?.type === "text") {
+        const replies = questionReplies(block.text);
+        if (replies) {
+          push("user", copyableReplies(replies));
+          continue;
+        }
+      }
       const parts: string[] = [];
       for (const block of item.content) {
         if (block.type === "text" && block.text.trim()) parts.push(block.text.trim());
@@ -121,10 +131,12 @@ export function safeMarkdownFilename(title: string) {
   return `${prefix}${clean || "conversation"}.md`;
 }
 
-export async function copyThreadAsMarkdown(summary: ThreadSummary, agentName: string): Promise<boolean> {
+/** Resolves to "empty" when the thread has no messages to copy. */
+export async function copyThreadAsMarkdown(summary: ThreadSummary, agentName: string): Promise<boolean | "empty"> {
   const items = await loadAllThreadItems(summary.id);
-  const md = formatThreadMarkdown(summary, items, agentName);
-  return copyText(md);
+  const conversation = items.some((item) => item.type === "user_message" || (item.type === "agent_message" && item.text.trim()));
+  if (!conversation) return "empty";
+  return copyText(formatThreadMarkdown(summary, items, agentName));
 }
 
 export async function exportThreadAsMarkdown(summary: ThreadSummary, agentName: string): Promise<void> {
