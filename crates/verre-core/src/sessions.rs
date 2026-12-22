@@ -1442,6 +1442,37 @@ impl Thread {
         self.state.lock().unwrap().accepted_sends.contains(key)
     }
 
+    // Scheduled messages must never steer an active turn or join the user's queue.
+    pub(crate) async fn send_scheduled(
+        self: &Arc<Self>,
+        content: Vec<ContentBlock>,
+        cwd: &str,
+    ) -> Result<bool> {
+        let Ok(_operation) = self.operations.try_lock() else {
+            return Ok(false);
+        };
+        let core = self.core();
+        let ready = || -> Result<bool> {
+            let state = self.state.lock().unwrap();
+            let summary = core.overlay(state.summary.clone());
+            if summary.archived || summary.internal || summary.parent.is_some()
+                || !summary.resumable || summary.cwd.as_deref() != Some(cwd)
+            {
+                return Err(crate::bad_request("Target conversation is unavailable or has changed"));
+            }
+            Ok(!state.active() && state.queue.is_empty() && state.side_questions == 0)
+        };
+        if !ready()? {
+            return Ok(false);
+        }
+        let session = self.attach(None).await?;
+        if !ready()? {
+            return Ok(false);
+        }
+        self.send_now(&core, session, content).await?;
+        Ok(true)
+    }
+
     pub(crate) async fn send(
         self: &Arc<Self>,
         content: Vec<ContentBlock>,
@@ -3907,6 +3938,26 @@ mod tests {
         state.summary.live = true;
         let generation = state.generation;
         (Arc::new(Thread::new(core, state)), generation)
+    }
+
+    #[tokio::test]
+    async fn scheduled_send_never_steers_or_queues() {
+        let (_root, core) = test_core();
+        let (thread, _) = attached(&core);
+        {
+            let mut state = thread.state.lock().unwrap();
+            state.summary.cwd = Some("project".into());
+            state.status = ThreadStatus::Running;
+        }
+        for status in [ThreadStatus::Running, ThreadStatus::AwaitingInput] {
+            thread.state.lock().unwrap().status = status;
+            assert!(!thread.send_scheduled(vec![], "project").await.unwrap());
+            assert!(thread.state.lock().unwrap().queue.is_empty());
+        }
+        thread.state.lock().unwrap().status = ThreadStatus::Idle;
+        assert!(thread.send_scheduled(vec![], "different").await.is_err());
+        thread.state.lock().unwrap().summary.archived = true;
+        assert!(thread.send_scheduled(vec![], "project").await.is_err());
     }
 
     fn options(ids: &[&str], model: &str) -> Vec<ConfigOption> {

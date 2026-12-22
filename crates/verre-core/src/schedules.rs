@@ -28,9 +28,22 @@ enum Kind {
     Interval,
 }
 
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum SessionMode {
+    #[default]
+    New,
+    Reuse,
+    Existing,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Spec {
+    #[serde(default)]
+    mode: SessionMode,
+    #[serde(default)]
+    target: Option<String>,
     id: String,
     name: String,
     agent_id: String,
@@ -126,6 +139,8 @@ impl Spec {
 struct Run {
     at: i64,
     thread_id: Option<String>,
+    #[serde(default)]
+    external: bool,
     status: String,
     error: Option<String>,
 }
@@ -156,6 +171,7 @@ impl Task {
             Run {
                 at,
                 thread_id: None,
+                external: self.spec.mode == SessionMode::Existing,
                 status: "queued".into(),
                 error: None,
             },
@@ -241,6 +257,58 @@ impl Scheduler {
 }
 
 impl Core {
+    fn check_schedule_target(&self, spec: &Spec) -> Result<()> {
+        let id = spec.target.as_deref().ok_or_else(|| bad_request("Select a conversation"))?;
+        self.check_agent_enabled(&spec.agent_id)?;
+        let summary = self.sessions.get(id).map(|thread| thread.summary())
+            .or(self.store.get(id)?)
+            .ok_or_else(|| bad_request("Target conversation not found"))?;
+        let summary = self.overlay(summary);
+        if summary.agent_id != spec.agent_id || summary.cwd.as_deref() != Some(&spec.cwd)
+            || summary.archived || summary.internal || summary.parent.is_some() || !summary.resumable
+        {
+            return Err(bad_request("Target conversation is unavailable or has changed"));
+        }
+        Ok(())
+    }
+
+    fn prepare_schedule(&self, spec: &mut Spec, previous: Option<&Spec>) -> Result<()> {
+        spec.validate()?;
+        match spec.mode {
+            SessionMode::New => spec.target = None,
+            SessionMode::Existing => {
+                self.check_schedule_target(spec)?;
+                spec.model.clear();
+                spec.effort.clear();
+            }
+            SessionMode::Reuse => {
+                // Only the scheduler can bind a task-owned thread.
+                spec.target = None;
+                if let Some(old) = previous.filter(|old| old.mode == SessionMode::Reuse && old.target.is_some()) {
+                    if old.agent_id != spec.agent_id || old.cwd != spec.cwd
+                        || old.model != spec.model || old.effort != spec.effort
+                    {
+                        return Err(bad_request("Cannot change options for a bound conversation"));
+                    }
+                    spec.target.clone_from(&old.target);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn dispatch_schedule(self: &Arc<Self>, spec: &Spec) -> Result<Option<String>> {
+        spec.validate()?;
+        if spec.mode == SessionMode::New || (spec.mode == SessionMode::Reuse && spec.target.is_none()) {
+            return self.start(spec.params()).await.map(|(summary, _)| Some(summary.id));
+        }
+        self.check_schedule_target(spec)?;
+        let id = spec.target.as_deref().ok_or_else(|| bad_request("Missing conversation"))?;
+        let thread = self.thread(id).await?;
+        let sent = thread.send_scheduled(spec.params().content, &spec.cwd).await?;
+        Ok(sent.then(|| id.to_owned()))
+    }
+
     fn update_tasks(&self, change: impl FnOnce(&mut Vec<Task>) -> Result<bool>) -> Result<()> {
         let mut guard = self.schedules.tasks.lock().unwrap();
         let mut tasks = guard.clone()?;
@@ -273,8 +341,8 @@ impl Core {
                 Change::Toggle { id, .. } | Change::Run { id } | Change::Delete { id } => id,
             };
             let index = tasks.iter().position(|t| t.spec.id == *id);
-            if let Change::Create { spec } = change {
-                spec.validate()?;
+            if let Change::Create { mut spec } = change {
+                self.prepare_schedule(&mut spec, None)?;
                 if index.is_some() {
                     return Err(bad_request("Duplicate schedule"));
                 }
@@ -297,8 +365,8 @@ impl Core {
                     }
                 }
                 _ if task.busy() => return Err(bad_request("Task already running")),
-                Change::Edit { spec } => {
-                    spec.validate()?;
+                Change::Edit { mut spec } => {
+                    self.prepare_schedule(&mut spec, Some(&task.spec))?;
                     if task.next.is_some() {
                         task.next = Some(future(&spec)?);
                     }
@@ -368,10 +436,7 @@ impl Core {
             for spec in pending {
                 let core = self.clone();
                 launches.spawn(async move {
-                    let started = match spec.validate() {
-                        Ok(()) => core.start(spec.params()).await,
-                        Err(error) => Err(error),
-                    };
+                    let started = core.dispatch_schedule(&spec).await;
                     if let Some(error) = started
                         .as_ref()
                         .err()
@@ -390,8 +455,12 @@ impl Core {
                             .ok_or_else(|| bad_request("Unknown schedule"))?;
                         let r = &mut t.runs[0];
                         match started {
-                            Ok((summary, _)) => {
-                                r.thread_id = Some(summary.id);
+                            Ok(None) => r.status = "skipped".into(),
+                            Ok(Some(id)) => {
+                                if t.spec.mode == SessionMode::Reuse {
+                                    t.spec.target = Some(id.clone());
+                                }
+                                r.thread_id = Some(id);
                                 r.status = "running".into();
                             }
                             Err(e) => {
@@ -431,6 +500,8 @@ mod tests {
     fn task(kind: Kind) -> Task {
         Task {
             spec: Spec {
+                mode: SessionMode::New,
+                target: None,
                 id: "t".into(),
                 name: "Check".into(),
                 agent_id: "codex".into(),
@@ -447,6 +518,40 @@ mod tests {
             next: Some(date(21)),
             runs: vec![],
         }
+    }
+
+    #[test]
+    fn legacy_tasks_keep_fresh_conversations_and_private_history() {
+        let mut old = task(Kind::Daily);
+        old.enqueue(1).unwrap();
+        let mut data = serde_json::to_value(old).unwrap();
+        data["spec"].as_object_mut().unwrap().remove("mode");
+        data["spec"].as_object_mut().unwrap().remove("target");
+        data["runs"][0].as_object_mut().unwrap().remove("external");
+        let restored: Task = serde_json::from_value(data).unwrap();
+        assert!(restored.spec.mode == SessionMode::New);
+        assert!(restored.spec.target.is_none());
+        assert!(!restored.runs[0].external);
+    }
+
+    #[test]
+    fn bound_task_keeps_its_target_and_missing_targets_fail_closed() {
+        let root = tempfile::tempdir().unwrap();
+        let home = home::Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let core = Core::new(home, crate::registry::Registry::default());
+        let mut spec = task(Kind::Daily).spec;
+        spec.cwd = root.path().to_string_lossy().into_owned();
+        spec.mode = SessionMode::Reuse;
+        spec.target = Some("codex:forged".into());
+        core.prepare_schedule(&mut spec, None).unwrap();
+        assert!(spec.target.is_none());
+        spec.target = Some("codex:bound".into());
+        let mut edit = spec.clone();
+        edit.target = None;
+        core.prepare_schedule(&mut edit, Some(&spec)).unwrap();
+        assert_eq!(edit.target, spec.target);
+        edit.mode = SessionMode::Existing;
+        assert!(core.prepare_schedule(&mut edit, Some(&spec)).is_err());
     }
 
     #[test]

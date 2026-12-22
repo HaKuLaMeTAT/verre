@@ -32,7 +32,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `app.hello` | `HelloParams` | `AppInfo` | First call on every connection. |
 | `app.ping` | `Empty` | `Empty` | Checks that an authenticated connection can still receive replies. |
 | `schedules.list` | `Empty` | `Schedule[]` | Local schedules with current deadlines and recent runs. Timestamps are Unix milliseconds. |
-| `schedules.change` | `ScheduleChange` | `Empty` | Create or edit a spec, toggle enabled state, delete, or run once. Manual runs are independent of the next scheduled time. |
+| `schedules.change` | `ScheduleChange` | `Empty` | Create or edit a spec, toggle enabled state, delete, or run once. Manual runs are independent of the next scheduled time. The spec accepts `mode` = `new` (default), `reuse` (server binds `target` on first dispatch), or `existing` (provide `target` thread ID and matching agent and cwd). Busy targets produce a skipped run. Runs with `external: true` refer to user-selected threads. |
 | `agents.computerPaths` | `Empty` | `[string, string]` | Local Windows desktop only. Resolve the installed Codex Node runtime and the adjacent Computer Use adapter for the editable preset. Never launches tools or grants app access. |
 | `agents.browserPaths` | `Empty` | `[string, string, string]` | Local Windows desktop only. Resolve Node, the optional adjacent Playwright MCP CLI and the local output path for the editable Codex preset. Does not start a browser or change settings. |
 | `agents.dshBalance` | `Empty` | `DshBalance` | Local desktop only. On-demand balance from the installed DSH web card, decimal string and currency, cached for 60 seconds. |

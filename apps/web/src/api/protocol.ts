@@ -74,6 +74,8 @@ import type { WorktreesResult } from "./bindings/WorktreesResult";
 export const PROTOCOL_VERSION = 1;
 
 export type ScheduleSpec = {
+  mode: "new" | "reuse" | "existing";
+  target: string | null;
   id: string;
   name: string;
   agentId: "codex" | "deepseek";
@@ -94,7 +96,8 @@ export type Schedule = {
   runs: {
     at: number;
     threadId: string | null;
-    status: "queued" | "starting" | "running" | "awaiting_input" | "completed" | "failed" | "interrupted";
+    external: boolean;
+    status: "skipped" | "queued" | "starting" | "running" | "awaiting_input" | "completed" | "failed" | "interrupted";
     error: string | null;
   }[];
 };

@@ -2,7 +2,7 @@ import { Clock3Icon, PauseIcon, PlayIcon, PlusIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { client } from "~/api/client";
 import type { Schedule, ScheduleChange, ScheduleSpec } from "~/api/protocol";
-import type { ConfigOption } from "~/api/types";
+import type { ConfigOption, ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
 import { randomId } from "~/lib/utils";
 import { actions, useStore } from "~/state/store";
@@ -34,7 +34,7 @@ export function useSchedules(connected: boolean) {
     void refresh();
     return () => { generation++; stop(); };
   }, [connected]);
-  const hidden = useMemo(() => new Set(tasks.flatMap((task) => task.runs.map((r) => r.threadId))), [tasks]);
+  const hidden = useMemo(() => new Set(tasks.flatMap((task) => [task.spec.mode === "reuse" ? task.spec.target : null, ...task.runs.filter((r) => !r.external).map((r) => r.threadId)])), [tasks]);
   return { tasks, hidden, error };
 }
 
@@ -46,7 +46,7 @@ const stamp = (at: number) => new Date(at).toLocaleString(undefined, { dateStyle
 function createSpec(): ScheduleSpec {
   const d = new Date(Date.now() + 3600000);
   return {
-    id: randomId(), name: "", prompt: "", cwd: "", agentId: "codex", model: "", effort: "",
+    id: randomId(), mode: "new", target: null, name: "", prompt: "", cwd: "", agentId: "codex", model: "", effort: "",
     kind: "daily", weekday: d.getDay(), minutes: 60, time: "09:00",
     date: new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10),
   };
@@ -58,6 +58,10 @@ function Editor({ initial, busy, save, cancel }: {
   const t = useT();
   const projects = useStore((s) => s.projects);
   const [s, set] = useState(initial);
+  const [targets, setTargets] = useState<ThreadSummary[]>([]);
+  const [query, setQuery] = useState("");
+  const existing = s.mode === "existing";
+  const bound = s.mode === "reuse" && !!s.target;
   const [options, setOptions] = useState<ConfigOption[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -67,7 +71,25 @@ function Editor({ initial, busy, save, cancel }: {
     setOptions([]);
     setError("");
     setLoading(false);
-    if (!s.cwd.trim()) return;
+    if (existing) {
+      setLoading(true);
+      setTargets([]);
+      const load = async () => {
+        let cursor: string | undefined;
+        const results: ThreadSummary[] = [];
+        do {
+          const page = await client().request("threads.list", { agentIds: ["codex", "deepseek"], limit: 500, cursor });
+          if (!current) return;
+          results.push(...page.threads.filter((v) => v.cwd && v.resumable && !v.internal && !v.archived && !v.parent));
+          cursor = page.nextCursor ?? undefined;
+        } while (cursor);
+        setTargets(results);
+      };
+      void load().catch((e) => { if (current) setError(errorMessage(e)); })
+        .finally(() => { if (current) setLoading(false); });
+      return () => { current = false; };
+    }
+    if (bound || !s.cwd.trim()) return;
     const timer = setTimeout(() => {
       setLoading(true);
       client().request("agents.options", {
@@ -79,7 +101,7 @@ function Editor({ initial, busy, save, cancel }: {
       }).finally(() => { if (current) setLoading(false); });
     }, 400);
     return () => { current = false; clearTimeout(timer); };
-  }, [s.agentId, s.cwd, s.model]);
+  }, [existing, bound, s.agentId, s.cwd, s.model]);
   const option = (key: "model" | "effort") => {
     const choices = options.find((o) => o.category === (key === "model" ? "model" : "thought_level"))?.choices ?? [];
     return <label>{t(`schedule.${key}`)}
@@ -97,6 +119,41 @@ function Editor({ initial, busy, save, cancel }: {
   }}>
     <label>{t("schedule.name")}<input className={field} autoFocus required value={s.name} onChange={(e) => update({ name: e.target.value })} /></label>
     <label>{t("schedule.prompt")}<textarea className={field} required rows={4} value={s.prompt} onChange={(e) => update({ prompt: e.target.value })} /></label>
+    <label>{t("schedule.mode")}
+      <select className={field} value={s.mode} onChange={(e) => {
+        const mode = e.target.value as ScheduleSpec["mode"];
+        setQuery("");
+        if (mode === initial.mode) {
+          const { target, cwd, agentId, model, effort } = initial;
+          update({ mode, target, cwd, agentId, model, effort });
+        } else {
+          update({ mode, target: null, ...(mode === "existing" ? { cwd: "", model: "", effort: "" } : {}) });
+        }
+      }}>
+        {(["new", "reuse", "existing"] as const).map((mode) =>
+          <option key={mode} value={mode}>{t(`schedule.mode.${mode}`)}</option>)}
+      </select>
+    </label>
+    {existing && <div className="grid gap-2">
+      <input className={field} type="search" aria-label={t("schedule.find")} placeholder={t("schedule.find")} value={query} onChange={(e) => setQuery(e.target.value)} />
+      <label>{t("schedule.target")}
+        <select className={field} required value={s.target ?? ""} onChange={(e) => {
+          const v = targets.find((item) => item.id === e.target.value);
+          if (v?.cwd && (v.agentId === "codex" || v.agentId === "deepseek")) {
+            update({ target: v.id, agentId: v.agentId, cwd: v.cwd, model: "", effort: "" });
+          } else update({ target: null, cwd: "" });
+        }}>
+          <option value="">{t("schedule.choose")}</option>
+          {targets.filter((v) => v.id === s.target || [v.title, v.cwd, v.id].join(" ").toLowerCase().includes(query.trim().toLowerCase())).map((v) =>
+            <option key={v.id} value={v.id}>{v.title} · {v.agentId === "codex" ? "Codex" : "DSH"} · {v.cwd} · {v.id.slice(-8)}</option>)}
+        </select>
+      </label>
+      {s.target && !loading && !targets.some((v) => v.id === s.target) && <p className="text-destructive">{t("schedule.missing")}</p>}
+    </div>}
+    {existing || bound ? <div className="rounded-lg bg-muted p-3 text-xs">
+      <p className="break-all">{s.target && [s.agentId === "codex" ? "Codex" : "DSH", s.cwd, s.target].join(" · ")}</p>
+      {t("schedule.inherit")}
+    </div> : <>
     <label>{t("schedule.cwd")}
       <input className={field} list="schedule-folders" required value={s.cwd} onChange={(e) => update({ cwd: e.target.value })} />
       <datalist id="schedule-folders">{projects.filter((p) => p.exists && !p.hidden).map((p) => <option key={p.path} value={p.path}>{p.name}</option>)}</datalist>
@@ -107,6 +164,8 @@ function Editor({ initial, busy, save, cancel }: {
       </select></label>
       {option("model")}{option("effort")}
     </div>
+    {s.mode === "reuse" && <p className="text-xs text-muted-foreground">{t("schedule.first")}</p>}
+    </>}
     {(loading || error) && <p className="text-xs text-muted-foreground">{loading ? t("schedule.loading") : error}</p>}
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
       <label>{t("schedule.frequency")}<select className={field} value={s.kind} onChange={(e) => update({ kind: e.target.value as ScheduleSpec["kind"] })}>
@@ -123,7 +182,7 @@ function Editor({ initial, busy, save, cancel }: {
     <p className="text-xs text-muted-foreground">{past ? t("schedule.future") : t("schedule.notice")}</p>
     <div className="flex justify-end gap-2">
       <Button type="button" variant="ghost" onClick={cancel}>{t("common.cancel")}</Button>
-      <Button type="submit" disabled={busy || past || !s.prompt.trim() || !s.name.trim()}>{t("schedule.save")}</Button>
+      <Button type="submit" disabled={busy || past || (existing && !targets.some((v) => v.id === s.target)) || !s.prompt.trim() || !s.name.trim()}>{t("schedule.save")}</Button>
     </div>
   </form>;
 }
@@ -181,7 +240,7 @@ export function Schedules({ tasks, error }: { tasks: Schedule[]; error: string }
                   <strong className="truncate">{s.name}</strong>
                   <span className="text-xs text-muted-foreground">{frequency}</span>
                 </div>
-                <p className="truncate text-xs text-muted-foreground" title={s.cwd}>{[s.agentId === "codex" ? "Codex" : "DSH", s.model, s.effort, s.cwd].filter(Boolean).join(" · ")}</p>
+                <p className="truncate text-xs text-muted-foreground" title={s.cwd}>{[t(`schedule.mode.${s.mode}`), s.agentId === "codex" ? "Codex" : "DSH", s.model, s.effort, s.cwd].filter(Boolean).join(" · ")}</p>
                 <p className="flex flex-wrap gap-x-4 text-xs">
                   <span>{t("schedule.next")}　{next ? stamp(next) : t("schedule.off")}</span>
                   {last && <span>{t("schedule.last")}　{stamp(last.at)} · {t(`schedule.${last.status}`)}</span>}
