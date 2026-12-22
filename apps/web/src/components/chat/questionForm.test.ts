@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { Question } from "~/api/types";
 import {
   buildQuestionAnswers,
+  copyableReplies,
+  questionReplies,
   isQuestionSatisfied,
   resolveQuestionAnswer,
   selectQuestionChoice,
@@ -166,5 +168,28 @@ describe("questionForm", () => {
     expect(resolveQuestionAnswer(requiredSingle, blank)).toBeNull();
     expect(isQuestionSatisfied(requiredSingle, blank)).toBe(false);
     expect(buildQuestionAnswers([requiredSingle], { store: blank })).toBeNull();
+  });
+});
+
+describe("native question replies", () => {
+  const reply = (i: number, answer: string) => ({
+    answer, question: "Question " + i, questionItemId: JSON.stringify(["request_user_input_async", "call_1", i]),
+  });
+  const wrap = (rows: unknown) => "<send_user_message_question_reply>\n" + JSON.stringify(rows) + "\n</send_user_message_question_reply>";
+
+  it("keeps question order and literal free text without copying routing information", () => {
+    const text = 'first\n"quoted" <code>';
+    const rows = questionReplies(wrap([reply(0, text), reply(1, "Yes")]));
+    expect(copyableReplies(rows!)).toBe("Question 0\n" + text + "\n\nQuestion 1\nYes");
+    expect(questionReplies(wrap([reply(0, "Yes")]))).toEqual([{ question: "Question 0", answer: "Yes" }]);
+  });
+
+  it("leaves mixed text, examples and invalid envelopes intact", () => {
+    const row = reply(0, "Yes");
+    for (const text of [JSON.stringify([row]), "example " + wrap([row]), wrap([row]) + " tail", wrap([]),
+      wrap([reply(1, "Yes")]), wrap([row, row]), wrap([{ ...row, questionItemId: "bad" }]),
+      wrap([row, reply(1, "")]), wrap([{ ...row, extra: true }]), wrap([row]).replace("[{", "[!")]) {
+      expect(questionReplies(text)).toBeNull();
+    }
   });
 });

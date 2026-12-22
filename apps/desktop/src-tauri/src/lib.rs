@@ -299,7 +299,7 @@ fn core_window(
     watch_window_state(&window);
     #[cfg(target_os = "windows")]
     if autostart::launched_at_login() {
-        set_memory_target(&window, true);
+        set_webview_visibility(&window, true);
     }
     if let Some(mut theme) = handle.theme_rx {
         let window = window.clone();
@@ -905,7 +905,7 @@ fn show_main_window(app: &AppHandle) {
 /// page is told; it reports itself off screen and the core then leaves its pushes alone.
 fn report_hidden(window: &WebviewWindow, hidden: bool) {
     #[cfg(target_os = "windows")]
-    set_memory_target(window, hidden);
+    set_webview_visibility(window, hidden);
     let _ = window.eval(format!(
         r#"window.dispatchEvent(new CustomEvent("verre:window-state", {{ detail: {{ hidden: {hidden} }} }}));"#
     ));
@@ -913,7 +913,7 @@ fn report_hidden(window: &WebviewWindow, hidden: bool) {
 
 // Keep the socket and approval notifications alive. Older runtimes lack ICoreWebView2_19.
 #[cfg(target_os = "windows")]
-fn set_memory_target(window: &WebviewWindow, hidden: bool) {
+fn set_webview_visibility(window: &WebviewWindow, hidden: bool) {
     use ::windows::core::Interface;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
@@ -921,7 +921,10 @@ fn set_memory_target(window: &WebviewWindow, hidden: bool) {
     };
 
     let _ = window.with_webview(move |webview| unsafe {
-        let Ok(core) = webview.controller().CoreWebView2() else { return };
+        // Stop compositing hidden windows without suspending the agent connection.
+        let controller = webview.controller();
+        let _ = controller.SetIsVisible(!hidden);
+        let Ok(core) = controller.CoreWebView2() else { return };
         let Ok(view) = core.cast::<ICoreWebView2_19>() else { return };
         let level = if hidden {
             COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW

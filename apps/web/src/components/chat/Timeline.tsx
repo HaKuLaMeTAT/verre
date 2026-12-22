@@ -334,7 +334,7 @@ function ItemView({
 }) {
   switch (item.type) {
     case "user_message":
-      return <UserMessage item={item} onEdit={onEdit} editLabel={editLabel} onRewindFiles={onRewindFiles} />;
+      return <UserMessage item={item} threadId={threadId} onEdit={onEdit} editLabel={editLabel} onRewindFiles={onRewindFiles} />;
     case "agent_message":
       return (
         <AnswerContext value={item.streaming ? null : { threadId, itemId: item.id }}>

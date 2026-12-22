@@ -39,6 +39,7 @@ import { Kbd, Spinner } from "../ui/primitives";
 import { ChildOutcome, exitCodeOf } from "./ChildOutcome";
 import { Markdown } from "./Markdown";
 import { QuestionCard } from "./QuestionCard";
+import { copyableReplies, questionReplies, type QuestionReply } from "./questionForm";
 import { useUnobservedBefore } from "./threadContext";
 import { useFindReveal } from "./threadFind";
 import { DiffBlock, JsonBlock, TerminalBlock, TextBlock, diffStats } from "./ToolDetails";
@@ -116,13 +117,45 @@ function CollapsibleUserText({ itemId, text }: { itemId: string; text: string })
   );
 }
 
+function AnsweredQuestion({ itemId, reply, number }: { itemId: string; reply: QuestionReply; number?: number }) {
+  const t = useT();
+  const [expanded, setExpanded] = useState(false);
+  useFindReveal((id) => id === itemId, () => setExpanded(true));
+  return (
+    <div className="min-w-0 space-y-1">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        <span className="inline-flex items-center gap-1 opacity-75">
+          <CircleCheckIcon className="size-3.5" />
+          {number && t("request.questionNumber", { n: number })} {t("request.answered")}
+        </span>
+        <button
+          type="button"
+          aria-expanded={expanded}
+          className="rounded-sm opacity-75 hover:underline hover:opacity-100"
+          onClick={() => setExpanded((v) => !v)}
+        >
+          {expanded ? t("request.hideQuestion") : t("request.showQuestion")}
+        </button>
+      </div>
+      {expanded && (
+        <div data-find-text className="whitespace-pre-wrap text-xs leading-relaxed opacity-80 [overflow-wrap:anywhere]">
+          {reply.question}
+        </div>
+      )}
+      <div data-find-text className="whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere]">{reply.answer}</div>
+    </div>
+  );
+}
+
 export const UserMessage = memo(function UserMessage({
   item,
+  threadId,
   onEdit,
   editLabel,
   onRewindFiles,
 }: {
   item: ItemOf<"user_message">;
+  threadId: string;
   onEdit?: () => void;
   editLabel?: string;
   onRewindFiles?: () => void;
@@ -131,6 +164,10 @@ export const UserMessage = memo(function UserMessage({
   const [copied, setCopied] = useState(false);
   const editText = editLabel ?? t("history.rollback");
   const text = item.content.map((block) => (block.type === "text" ? block.text : "")).join("\n");
+  const replies = useMemo(
+    () => threadId.startsWith("codex:") && item.content.length === 1 ? questionReplies(text) : null,
+    [threadId, item.content.length, text],
+  );
   const images = item.content.filter((block) => block.type === "image");
   const files = item.content.filter((block) => block.type === "file");
   return (
@@ -158,7 +195,13 @@ export const UserMessage = memo(function UserMessage({
       ) : null}
       {text ? (
         <div className="min-w-0 max-w-[80%] rounded-2xl bg-message px-4 py-2.5 text-message-foreground">
-          <CollapsibleUserText itemId={item.id} text={text} />
+          {replies ? (
+            <div className="space-y-3">
+              {replies.map((reply, i) => (
+                <AnsweredQuestion key={i} itemId={item.id} reply={reply} number={replies.length > 1 ? i + 1 : undefined} />
+              ))}
+            </div>
+          ) : <CollapsibleUserText itemId={item.id} text={text} />}
           {files.length > 0 ? (
             <div className="mt-2 flex flex-wrap gap-1.5">
               {files.map((file, index) =>
@@ -181,7 +224,7 @@ export const UserMessage = memo(function UserMessage({
           className="size-5"
           aria-label={t("common.copy")}
           onClick={() => {
-            void copyText(text).then(() => {
+            void copyText(replies ? copyableReplies(replies) : text).then(() => {
               setCopied(true);
               setTimeout(() => setCopied(false), 1200);
             });

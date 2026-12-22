@@ -45,7 +45,8 @@ struct Entry {
 
 /// Leaving a protocol-only agent alone while nobody looks at Verre is the point: a listing can
 /// launch the agent, and agents write their own logs and caches when they start.
-const FALLBACK_SCAN: Duration = Duration::from_secs(60);
+const FALLBACK_SCAN: Duration = Duration::from_secs(5 * 60);
+const HIDDEN_SCAN: Duration = Duration::from_secs(15 * 60);
 const UNTITLED: &str = "Untitled conversation";
 const PROTOCOL_REVISIT: Duration = Duration::from_secs(10 * 60);
 const PROTOCOL_ON_RETURN: Duration = Duration::from_secs(2 * 60);
@@ -63,6 +64,7 @@ struct Synced {
     protocol: bool,
     protocol_error: Option<verre_agent_api::AgentError>,
     failures: Vec<(String, String)>,
+    empty: Vec<(String, String)>,
     offline: Option<bool>,
 }
 
@@ -75,6 +77,9 @@ struct WatchState {
     total: usize,
     /// Transcripts that failed to index at this content mark; retried after it changes.
     failed: HashMap<String, String>,
+    // A successful metadata-only read is neither a durable index nor a failed read.
+    empty: HashMap<String, String>,
+    pending_disk_change: bool,
     last_scan: Option<Instant>,
     last_protocol: Option<Instant>,
     session_change: Option<Instant>,
@@ -112,15 +117,17 @@ impl WatchState {
             return Step::Idle;
         }
         let protocol = self.protocol_due(input, now);
-        let fallback = if input.fully_watched || !input.disk_store {
+        let fallback = if !input.fully_watched {
+            Duration::from_secs(5)
+        } else if input.visible {
             FALLBACK_SCAN
         } else {
-            Duration::from_secs(5)
+            HIDDEN_SCAN
         };
         let fallback_due = input.disk_store && self.last_scan.is_none_or(|at| now - at >= fallback);
-        // Nobody sees the sidebar or search, so the fallback scan picks up changes soon enough.
-        let change_due =
-            input.requested && (input.visible || input.explicit || self.last_scan.is_none());
+        let change_due = input.explicit
+            || (input.requested && (input.visible || self.last_scan.is_none()))
+            || (input.visible && self.pending_disk_change);
         if change_due || protocol || fallback_due {
             Step::Scan { protocol }
         } else if !self.queue.is_empty() {
@@ -131,6 +138,25 @@ impl WatchState {
             }
         } else {
             Step::Idle
+        }
+    }
+
+    fn skip_unchanged_empty(&mut self, synced: &mut Synced) {
+        if self.empty.is_empty() {
+            return;
+        }
+        // Drop deleted or superseded marks. A protocol refresh must still ask the agent.
+        let mut previous = std::mem::take(&mut self.empty);
+        if !synced.protocol {
+            synced.queue.retain(|(thread, mark, _)| {
+                if let Some(known) = previous.remove(&thread.id).filter(|known| known == mark) {
+                    self.empty.insert(thread.id.clone(), known);
+                    synced.scanned += 1;
+                    false
+                } else {
+                    true
+                }
+            });
         }
     }
 
@@ -372,6 +398,7 @@ impl Core {
             if explicit {
                 state.epoch = epoch;
                 state.failed.clear();
+                state.empty.clear();
                 installed = agent.snapshot().is_none_or(|info| info.installed);
             }
             if enabled {
@@ -389,6 +416,9 @@ impl Core {
                     returned_at: presence.returned_at,
                     has_open: presence.has_open,
                 };
+                if disk_store && requested && !input.visible {
+                    state.pending_disk_change = true;
+                }
                 match state.step(&input, Instant::now()) {
                     Step::Idle => {}
                     Step::Drain { protocol } => {
@@ -396,6 +426,7 @@ impl Core {
                             .await;
                     }
                     Step::Scan { protocol } => {
+                        state.pending_disk_change = false;
                         self.scan_watched(registry, &agent, &mut state, protocol)
                             .await;
                     }
@@ -453,6 +484,7 @@ impl Core {
         }
         let result = match self.scan(registry, agent, protocol, &state.failed).await {
             Ok(mut synced) => {
+                state.skip_unchanged_empty(&mut synced);
                 let result = self
                     .drain(registry, agent, &mut synced, Some(Duration::from_secs(3)))
                     .await;
@@ -462,6 +494,7 @@ impl Core {
                 state.total = synced.total;
                 state.offline = synced.offline.or(state.offline);
                 state.failed.extend(synced.failures.drain(..));
+                state.empty.extend(synced.empty.drain(..));
                 let notable = synced.indexed >= 10 || started.elapsed() >= Duration::from_secs(1);
                 if synced.failed > 0 || (notable && synced.indexed > 0 && state.queue.is_empty()) {
                     self.home.log(&format!(
@@ -508,6 +541,7 @@ impl Core {
         state.queue = std::mem::take(&mut synced.queue);
         state.scanned = synced.scanned;
         state.failed.extend(synced.failures.drain(..));
+        state.empty.extend(synced.empty.drain(..));
         let notable = synced.indexed >= 10 || started.elapsed() >= Duration::from_secs(1);
         if synced.failed > 0 || (notable && synced.indexed > 0 && state.queue.is_empty()) {
             self.home.log(&format!(
@@ -936,7 +970,7 @@ impl Core {
                 };
                 time::timeout(
                     Duration::from_secs(30),
-                    self.read_for_index(agent, &thread, synced.protocol),
+                    self.read_for_index(agent, &thread, synced.protocol, &mark, &mut synced.empty),
                 )
                 .await
             };
@@ -1028,6 +1062,8 @@ impl Core {
         agent: &Arc<dyn Agent>,
         summary: &ThreadSummary,
         allow_protocol: bool,
+        _mark: &str,
+        _empty: &mut Vec<(String, String)>,
     ) -> Result<Option<Transcript>> {
         #[cfg(feature = "acp")]
         if agent.id() == "deepseek" {
@@ -1059,7 +1095,17 @@ impl Core {
             {
                 return Ok(Some(Transcript::default()));
             }
-            return self.read_codex_store(&summary.native_id).await;
+            let Some(root) = self.registry().history_paths.get("codex")
+                .and_then(|paths| paths.first()).cloned() else {
+                return Ok(None);
+            };
+            let id = summary.native_id.clone();
+            let mark = _mark.to_owned();
+            let (result, empty) = blocking(move || native::codex_index(&root, &id, &mark)).await?;
+            if empty {
+                _empty.push((summary.id.clone(), _mark.to_owned()));
+            }
+            return Ok(result);
         }
         agent.read_without_runtime(&summary.native_id).await
     }
@@ -2760,6 +2806,27 @@ mod tests {
     }
 
     #[test]
+    fn empty_reads_only_skip_matching_versions_until_refresh() {
+        let mut state = WatchState::default();
+        let mut batch = Synced::default();
+        for id in ["same", "changed"] {
+            let thread = summary("codex", record(id));
+            state.empty.insert(thread.id.clone(), "same".into());
+            batch.queue.push((thread, id.into(), String::new()));
+        }
+        let original = batch.queue.clone();
+        state.skip_unchanged_empty(&mut batch);
+        assert_eq!(batch.scanned, 1);
+        assert_eq!(batch.queue[0].0.native_id, "changed");
+        assert_eq!(state.empty.len(), 1);
+        batch.queue = original;
+        batch.protocol = true;
+        state.skip_unchanged_empty(&mut batch);
+        assert_eq!(batch.queue.len(), 2);
+        assert!(state.empty.is_empty());
+    }
+
+    #[test]
     fn scans_follow_changes_and_fall_back_slowly() {
         let start = Instant::now();
         let at = |seconds: u64| start + Duration::from_secs(seconds);
@@ -2781,7 +2848,15 @@ mod tests {
             ..input()
         };
         assert_eq!(state.step(&watched, at(59)), Step::Idle);
-        assert_eq!(state.step(&watched, at(60)), Step::Scan { protocol: false });
+        assert_eq!(state.step(&watched, at(60)), Step::Idle);
+        assert_eq!(state.step(&watched, at(899)), Step::Idle);
+        assert_eq!(state.step(&watched, at(900)), Step::Scan { protocol: false });
+        let foreground = WatchInput { visible: true, ..watched };
+        assert_eq!(state.step(&foreground, at(299)), Step::Idle);
+        assert_eq!(state.step(&foreground, at(300)), Step::Scan { protocol: false });
+        state.pending_disk_change = true;
+        assert_eq!(state.step(&foreground, at(1)), Step::Scan { protocol: false });
+        state.pending_disk_change = false;
 
         // Nobody looks: changes wait for the fallback scan instead of re-reading on every write.
         let written = WatchInput {
@@ -2789,7 +2864,7 @@ mod tests {
             ..watched
         };
         assert_eq!(state.step(&written, at(5)), Step::Idle);
-        assert_eq!(state.step(&written, at(60)), Step::Scan { protocol: false });
+        assert_eq!(state.step(&written, at(60)), Step::Idle);
         let seen = WatchInput {
             visible: true,
             ..written

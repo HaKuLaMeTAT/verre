@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS calls (
     PRIMARY KEY(parent, call)
 );
 CREATE INDEX IF NOT EXISTS calls_target ON calls(target);
+CREATE INDEX IF NOT EXISTS calls_launch ON calls((evidence->>'start'))
+    WHERE target IS NULL AND evidence->>'launch';
+CREATE INDEX IF NOT EXISTS threads_created ON threads((summary->>'createdAt'));
 CREATE TABLE IF NOT EXISTS call_sessions (
     child TEXT NOT NULL, parent TEXT NOT NULL, call TEXT NOT NULL,
     PRIMARY KEY(child,parent,call)
@@ -580,19 +583,17 @@ impl Index {
             Some(rows) if part.is_some() => Some(rows.merged(stored_call_rows(&tx, &thread.id)?)),
             rows => rows,
         };
-        // Re-projecting an unchanged transcript leaves every link as it was; skipping the relink
-        // keeps bulk reindexing from rescanning all possible children of each parent. A workspace
-        // file a call fed to a child is read again when that child relinks itself; rereading it
-        // for every parent reindex made the rebuild as slow as before.
-        let calls_changed = match &new_calls {
-            Some(rows) => *rows != stored_call_rows(&tx, &thread.id)?,
-            None => false,
-        };
-        if calls_changed
-            || old
-                .as_ref()
-                .is_none_or(|old| old.created_at != chosen.created_at)
-        {
+        // Ordinary shell activity can only change matches inside its old and new launch
+        // windows. Typed calls and explicit session IDs retain full dependency tracking.
+        let previous = new_calls.as_ref().map(|_| stored_call_rows(&tx, &thread.id)).transpose()?;
+        let calls_changed = new_calls != previous;
+        let mut full_relink = old.as_ref().is_none_or(|old| old.created_at != chosen.created_at);
+        if calls_changed && !full_relink {
+            if let (Some(rows), Some(before)) = (&new_calls, &previous) {
+                full_relink = !rows.shell_dependents(&tx, before, &mut affected)?;
+            }
+        }
+        if full_relink {
             affected.extend(dependents(&tx, &thread.id)?);
         }
         let internal_flag = chosen.source != ThreadSource::Verre
@@ -646,7 +647,9 @@ impl Index {
                         )
                         .map_err(internal)?;
                     }
-                    affected.extend(dependents(&tx, &thread.id)?);
+                    if full_relink {
+                        affected.extend(dependents(&tx, &thread.id)?);
+                    }
                 }
             }
         }
@@ -657,7 +660,7 @@ impl Index {
         }
         // A child rejected because linking it would close a cycle through this thread may be
         // acceptable once this thread's own parent changes.
-        if !calls_changed && parent(&tx, &thread.id).map_err(internal)? != own_link {
+        if !full_relink && parent(&tx, &thread.id).map_err(internal)? != own_link {
             for id in dependents(&tx, &thread.id)? {
                 relink(&tx, &id, &mut published, self.1).map_err(internal)?;
             }
@@ -976,6 +979,43 @@ struct CallRows {
 }
 
 impl CallRows {
+    fn shell_dependents(
+        &self,
+        conn: &Connection,
+        before: &Self,
+        affected: &mut HashSet<String>,
+    ) -> Result<bool> {
+        if self.sessions != before.sessions {
+            return Ok(false);
+        }
+        let mut windows = HashSet::new();
+        for (rows, other) in [(self, before), (before, self)] {
+            for row in &rows.calls {
+                if other.calls.binary_search(row).is_ok() {
+                    continue;
+                }
+                if row.1.is_some() {
+                    return Ok(false);
+                }
+                let call: Call = serde_json::from_str(&row.2).map_err(internal)?;
+                if !call.ids.is_empty() {
+                    return Ok(false);
+                }
+                if let Some(start) = call.start {
+                    windows.insert(start);
+                }
+            }
+        }
+        let mut stmt = conn.prepare_cached(
+            "SELECT id FROM threads WHERE summary->>'createdAt' BETWEEN ?1 AND ?2",
+        ).map_err(internal)?;
+        for start in windows {
+            affected.extend(collect(&mut stmt, params![start, start.saturating_add(links::LAUNCH_WINDOW)],
+                |row| row.get::<_, String>(0))?);
+        }
+        Ok(true)
+    }
+
     /// These rows plus the stored ones they do not replace.
     fn merged(mut self, stored: CallRows) -> CallRows {
         let keys: HashSet<String> = self.calls.iter().map(|(key, ..)| key.clone()).collect();
@@ -1103,13 +1143,17 @@ fn relink(
         |row| row.get(0),
     )?;
     let matching = if known_exact || hint.is_some() || links::eligible(&summary) {
+        // Without the time index SQLite may scan all untyped calls once per candidate.
         let mut stmt = tx.prepare_cached(
-            "SELECT DISTINCT c.parent,c.evidence
-             FROM calls c JOIN threads p ON p.id=c.parent WHERE c.parent<>?1 AND
-             (c.target=?2 OR (c.target IS NOT NULL AND c.parent=?3) OR (c.target IS NULL AND (EXISTS(
-               SELECT 1 FROM call_sessions s WHERE s.child=?4 AND s.parent=c.parent AND s.call=c.call
-             ) OR (c.evidence->>'launch' AND ?5 BETWEEN c.evidence->>'start'
-               AND c.evidence->>'start' + ?6))))",
+            "SELECT c.parent,c.evidence FROM (
+               SELECT parent,evidence FROM calls WHERE target=?2
+               UNION SELECT parent,evidence FROM calls WHERE parent=?3 AND target IS NOT NULL
+               UNION SELECT a.parent,a.evidence FROM call_sessions s JOIN calls a
+                  ON a.parent=s.parent AND a.call=s.call WHERE s.child=?4 AND a.target IS NULL
+               UNION SELECT parent,evidence FROM calls INDEXED BY calls_launch
+                  WHERE target IS NULL AND evidence->>'launch'
+                  AND evidence->>'start' BETWEEN ?5 - ?6 AND ?5
+             ) c JOIN threads p ON p.id=c.parent WHERE c.parent<>?1",
         )?;
         let calls = stmt.query_map(
             params![
@@ -2056,9 +2100,15 @@ mod tests {
             .execute("DELETE FROM links", [])
             .unwrap();
         index
-            .index(&parent, Some("p3"), &projection(vec![call]), "parent")
+            .index(&parent, Some("p3"), &projection(vec![call.clone()]), "parent")
             .unwrap();
         assert!(linked().is_empty());
+        let shell: Call = serde_json::from_value(serde_json::json!({
+            "id": "later", "targets": [], "ids": [], "command": "build",
+            "cwd": null, "start": 100000, "end": null, "launch": true
+        })).unwrap();
+        index.index(&parent, Some("later"), &projection(vec![call, shell]), "parent").unwrap();
+        assert!(linked().is_empty(), "a later shell command cannot affect this child");
         index.mark(&child, None, "child-mark-2", "child").unwrap();
         assert_eq!(linked(), [("codex:child".into(), "codex:parent".into())]);
 

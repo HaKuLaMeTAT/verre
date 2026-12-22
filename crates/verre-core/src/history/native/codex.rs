@@ -419,14 +419,22 @@ fn rollouts(dir: &Path) -> Result<HashMap<String, Vec<PathBuf>>> {
     let mut files: HashMap<String, Vec<PathBuf>> = HashMap::new();
     let mut dirs = vec![dir.to_owned()];
     while let Some(dir) = dirs.pop() {
-        for path in paths(&dir)? {
-            if path.is_symlink() {
-                continue;
-            }
-            if path.is_dir() {
-                dirs.push(path);
-            } else if let Some(id) = rollout_id(&path) {
-                files.entry(id.to_owned()).or_default().push(path);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(internal(error)),
+        };
+        // Windows already supplies these attributes with the directory entry.
+        for entry in entries {
+            let entry = entry.map_err(internal)?;
+            let kind = entry.file_type().map_err(internal)?;
+            if kind.is_dir() {
+                dirs.push(entry.path());
+            } else if kind.is_file() {
+                let path = entry.path();
+                if let Some(id) = rollout_id(&path) {
+                    files.entry(id.to_owned()).or_default().push(path);
+                }
             }
         }
     }
@@ -563,15 +571,17 @@ fn rollout_parent(path: &Path) -> Option<String> {
 }
 
 fn raw_lines(path: &Path) -> Result<impl Iterator<Item = Vec<u8>>> {
+    Ok(rollout_lines(path)?.map_while(std::io::Result::ok))
+}
+
+fn rollout_lines(path: &Path) -> Result<impl Iterator<Item = std::io::Result<Vec<u8>>>> {
     let file = File::open(path).map_err(internal)?;
     let reader: Box<dyn Read> = if is_compressed_rollout(path) {
         Box::new(zstd::Decoder::new(file).map_err(internal)?)
     } else {
         Box::new(file)
     };
-    Ok(BufReader::new(reader)
-        .split(b'\n')
-        .map_while(std::io::Result::ok))
+    Ok(BufReader::new(reader).split(b'\n'))
 }
 
 fn json_lines<Record: serde::de::DeserializeOwned>(
@@ -589,9 +599,51 @@ pub(in crate::history) fn fallback(root: &Path, id: &str) -> Result<Option<Trans
         parts.push(rollout);
     }
     sort_and_dedup_parts(&mut parts);
+    read_parts(root, id, &parts)
+}
 
+/// Only the background indexer has a matching inventory mark. Interactive opens always
+/// discover the current segments, including files written between two inventory scans.
+pub(in crate::history) fn for_index(
+    root: &Path,
+    id: &str,
+    mark: &str,
+) -> Result<(Option<Transcript>, bool)> {
+    let parts = LAST.lock().unwrap().as_ref()
+        .and_then(|homes| homes.get(root))
+        .and_then(|last| last.inventory.files.get(id))
+        .filter(|file| file.mark == mark && !file.paths.is_empty())
+        .map(|file| file.paths.clone());
+    let Some(parts) = parts.filter(|paths| paths.iter().all(|p| p.is_file())) else {
+        return fallback(root, id).map(|result| (result, false));
+    };
+    let transcript = read_parts(root, id, &parts)?;
+    let empty = transcript.is_none() && parts.iter().all(|path| metadata_only(path));
+    Ok((transcript, empty))
+}
+
+// Verify the uncommon empty result strictly. An unfinished, unrecognized or unreadable
+// rollout must remain eligible for another read, even if its version has not changed.
+fn metadata_only(path: &Path) -> bool {
+    let Ok(lines) = rollout_lines(path) else { return false };
+    let mut meta = false;
+    for line in lines {
+        let Ok(line) = line else { return false };
+        let Ok(row) = serde_json::from_slice::<Value>(&line) else { return false };
+        let payload = &row["payload"];
+        match (row["type"].as_str(), payload["type"].as_str()) {
+            (Some("session_meta"), _) if payload["id"].is_string() => meta = true,
+            (Some("response_item"), Some("compaction"))
+            | (Some("event_msg"), Some("thread_settings_applied")) => {}
+            _ => return false,
+        }
+    }
+    meta
+}
+
+fn read_parts(root: &Path, id: &str, parts: &[PathBuf]) -> Result<Option<Transcript>> {
     let projection_db = database(root, "thread_history_");
-    let allow_projection = match parts.as_slice() {
+    let allow_projection = match parts {
         [] => true,
         [only] => !is_compressed_rollout(only) && !rollout_has_window_suffix(only),
         _ => false,
@@ -602,7 +654,7 @@ pub(in crate::history) fn fallback(root: &Path, id: &str) -> Result<Option<Trans
     if allow_projection {
         if let Some(path) = &projection_db {
             match open_readonly(path).map_err(internal).and_then(|conn| {
-                if !projection_covers_rollout(&conn, id, &parts)? {
+                if !projection_covers_rollout(&conn, id, parts)? {
                     return Ok(None);
                 }
                 projection_read = true;
@@ -615,13 +667,13 @@ pub(in crate::history) fn fallback(root: &Path, id: &str) -> Result<Option<Trans
         }
     }
     if let Some(mut transcript) = projection {
-        if let Ok(rollout) = read_rollouts(&parts, id, false) {
+        if let Ok(rollout) = read_rollouts(parts, id, false) {
             transcript.usage = rollout.usage;
         }
         return Ok(Some(transcript));
     }
     if !parts.is_empty() {
-        let transcript = read_rollouts(&parts, id, true)?;
+        let transcript = read_rollouts(parts, id, true)?;
         if transcript
             .items
             .iter()
@@ -1207,6 +1259,33 @@ mod tests {
                 ThreadSource::Verre
             );
         }
+    }
+
+    #[test]
+    fn metadata_only_rollouts_are_rechecked_after_append_or_archive() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "01a26c05-2222-7000-8000-000000000002";
+        let sessions = root.path().join("sessions");
+        let archived = root.path().join("archived_sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        fs::create_dir_all(&archived).unwrap();
+        let path = sessions.join(format!("rollout-2026-09-07T00-00-00-{id}.jsonl"));
+        let meta = json!({"type":"session_meta","payload":{"id":id}}).to_string();
+        fs::write(&path, &meta).unwrap();
+        let first = inventory(root.path()).unwrap().files[id].mark.clone();
+        assert!(for_index(root.path(), id, &first).unwrap().1);
+        fs::write(&path, format!("{meta}\n{{")).unwrap();
+        let partial = inventory(root.path()).unwrap().files[id].mark.clone();
+        assert!(!for_index(root.path(), id, &partial).unwrap().1);
+        let msg = json!({"type":"event_msg","payload":{"type":"user_message","message":"new"}});
+        fs::write(&path, format!("{meta}\n{msg}\n")).unwrap();
+        let next = inventory(root.path()).unwrap().files[id].mark.clone();
+        assert_ne!(first, next);
+        fs::rename(&path, archived.join(path.file_name().unwrap())).unwrap();
+        let (transcript, empty) = for_index(root.path(), id, &next).unwrap();
+        assert!(!empty);
+        assert_eq!(transcript.unwrap().items.len(), 1);
+        assert!(inventory(root.path()).unwrap().files[id].archived);
     }
 
     #[test]

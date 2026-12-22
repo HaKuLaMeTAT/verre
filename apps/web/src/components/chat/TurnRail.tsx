@@ -9,6 +9,7 @@ import { cn } from "~/lib/utils";
 import { useStore } from "~/state/store";
 import { Button } from "../ui/button";
 import { Tip } from "../ui/overlay";
+import { questionReplies } from "./questionForm";
 
 const PREVIEW = 160;
 const SPACING = 8;
@@ -24,12 +25,14 @@ function preview(text: string) {
   return [...flat].length > PREVIEW ? `${[...flat].slice(0, PREVIEW).join("")}…` : flat;
 }
 
-function turnsFromItems(items: Item[]): ThreadTurn[] {
+function turnsFromItems(threadId: string, items: Item[]): ThreadTurn[] {
   const turns: ThreadTurn[] = [];
   for (const item of items) {
     if (item.type === "user_message") {
       const text = item.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join(" ");
-      turns.push({ itemId: item.id, ordinal: item.ordinal, prompt: preview(text), reply: null });
+      const replies = threadId.startsWith("codex:") && item.content.length === 1 ? questionReplies(text) : null;
+      const prompt = replies?.map((row) => row.answer).join(" · ") ?? text;
+      turns.push({ itemId: item.id, ordinal: item.ordinal, prompt: preview(prompt), reply: null });
     } else if (item.type === "agent_message" && item.text.trim()) {
       const turn = turns.at(-1);
       if (turn) turn.reply = preview(item.text);
@@ -61,10 +64,10 @@ export function useThreadTurns(threadId: string, items: Item[], enabled: boolean
   }, [threadId, enabled, hasMore, firstId]);
   return useMemo(() => {
     if (!enabled) return [];
-    const loaded = turnsFromItems(items);
+    const loaded = turnsFromItems(threadId, items);
     const start = items[0]?.ordinal ?? Number.POSITIVE_INFINITY;
     return [...older.filter((turn) => turn.ordinal < start), ...loaded];
-  }, [enabled, older, items]);
+  }, [enabled, older, items, threadId]);
 }
 
 /** Which turns the viewport shows. `current` prefers the first prompt in view, otherwise the turn

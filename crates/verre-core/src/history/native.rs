@@ -352,7 +352,7 @@ fn claude_record(path: &Path, id: String) -> Result<Option<SessionRecord>> {
 }
 
 #[cfg(feature = "codex")]
-pub(super) use codex::fallback as codex_fallback;
+pub(super) use codex::{fallback as codex_fallback, for_index as codex_index};
 
 #[cfg(feature = "codex")]
 mod codex;
