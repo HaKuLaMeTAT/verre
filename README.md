@@ -4,9 +4,46 @@
 
 **Vedex is my personal Windows fork of [Verre](https://github.com/EveningStudy/verre).** I built it as a lightweight alternative to Codex Desktop so I could switch between Codex and DeepSeek Harness (DSH) in the same project. Thanks to EveningStudy and the Verre contributors for the original app.
 
-**0.7.10 R24** is based on [Verre v0.7.10](https://github.com/EveningStudy/verre/tree/8ba145ceded18ff0203c31eaa35f4496a03d6038). The `R24` suffix tracks my own revisions. I bring in selected upstream changes and maintain this fork independently. For the official app and its releases, visit [Verre](https://github.com/EveningStudy/verre/releases).
+**0.7.11 R29** tracks selected changes from [Verre v0.7.11](https://github.com/EveningStudy/verre/tree/v0.7.11). The `R29` suffix is my revision number. I maintain Vedex independently. For example, R26 picked up the sidebar’s **Copy as Markdown** action from upstream. Both apps have it.
 
-## What I changed
+## Choosing between Vedex and Verre
+
+Choose Vedex for local Windows work with Codex and DSH, fixed project order, cache statistics and scheduled follow-ups. Choose [Verre](https://github.com/EveningStudy/verre/releases) for remote approvals from a phone, voice input or custom agents.
+
+| Workflow | Verre 0.7.11 | Vedex 0.7.11 R29 |
+| --- | --- | --- |
+| Agents and languages | 24 built-in agents, custom ACP commands and 8 UI languages | Codex, DSH, OpenCode and Pi only. English and Simplified Chinese. |
+| Projects and archives | Sidebar groups for in-progress and archived threads. Inactive projects move to Older projects. | All projects stay listed, with optional manual ordering. No in-progress group. Archives move to Settings. |
+| Input and replies | Shift+Enter for a line break and optional offline dictation | Alt+Enter for a line break. No dictation. Answer structured Codex questions in a dialog and read the questions and answers directly in history. |
+| First DSH message | The standard ACP flow exposes more conversation options after sending. | Choose the model and reasoning effort before sending with the standard DSH profile. See DSH balance alongside Codex limits. |
+| Pinned conversations | A separate Pinned group in the sidebar | Each pinned conversation appears once, at the top of Quick chats or its own project. |
+| Computer Use | No dedicated Windows host toggle | Optional host for window screenshots, clicks and keyboard input, with a Windows 10 1909 capture adapter. |
+| Browser / Chrome | No dedicated browser host toggles | Enable Edge and Chrome separately to navigate, interact with pages and take screenshots via Playwright MCP. |
+| Scheduled work | No built-in local scheduler panel | Schedule Codex or DSH prompts in new or continuing conversations. |
+| Access and updates | Device pairing, remote access and upstream updates | Local embedded service only. No pairing, remote access or upstream updater. Update manually. |
+
+## Enabling Computer Use and Browser on Windows
+
+These optional hosts work with Codex. Vedex runs without them. Extract the add-ons you need beside `Vedex.exe`.
+
+- **Computer Use** needs `computer-host`. Check that `computer-host/runtime.txt` points to the local Codex resources directory. Codex can list and activate authorized windows, capture their contents and use the mouse and keyboard.
+- **Browser (Edge)** and **Chrome** share `browser-host` and require Node.js and the selected browser. Codex can navigate, inspect page snapshots, click, fill forms and take screenshots. Each browser opens in isolation, without taking over existing tabs or reusing personal logins.
+
+Under **Settings → Agents → Codex → Extra arguments**, select **+ Computer Use**, **+ Browser (Edge)** or **+ Chrome** and save. The change applies to newly started Codex processes. Codex requests approval for tool calls. Update host paths if you move the installation.
+
+## Scheduled tasks
+
+Open **Scheduled tasks → New task**. Enter a prompt and choose once, daily, weekdays (Monday through Friday), weekly or a fixed interval in minutes. Times are local. You can run a task immediately, pause it or inspect its run history.
+
+| Conversation mode | What happens on each run |
+| --- | --- |
+| New conversation each time (default) | Each run starts independently. Existing R27 tasks keep this behavior. |
+| Reuse task conversation | The first run creates a dedicated conversation. Later runs continue there, keeping context across follow-ups. |
+| Use an existing conversation | Search resumable conversations by title, folder or ID. The prompt goes into the selected conversation using its agent, working directory and current settings. |
+
+**Keep Vedex running**, including in the tray. Missed runs are skipped. A busy conversation or one waiting for input skips that run. An unavailable target fails the run without opening another conversation. Normal approvals still apply. Prompts are stored in plain text in `schedules.json` in the local data directory. Keep secrets out of them.
+
+## Other workflow changes
 
 ### Projects and conversations
 
@@ -37,17 +74,13 @@
 
 - Listing agents or browsing history leaves unused agents stopped. Selecting DSH starts the ACP handshake while you type. Separate conversations across projects can share the initialized process until idle release or manual disconnect.
 - Vedex batches consecutive text fragments and progress updates from the same MCP call. Renames and archives appear immediately and revert if saving fails. Loaded messages stay visible during reconnection.
+- History indexing reuses previously identified Codex rollout segments. Background scans reuse database results while the database and its WAL file remain unchanged.
 - Minimizing the window or sending it to the tray pauses display timers and requests a lower WebView2 memory target. Background tasks and notifications continue.
-- The portable app supports desktop notifications, interactive HTML and image previews. Browser and Chrome share an optional browser host. The separate Computer Use host includes a capture adapter for Windows 10 1909.
-
-## What I left out
-
-The interface is available in **English and Simplified Chinese**. The four agents are **Codex, DeepSeek Harness, OpenCode and Pi**. I removed custom agent registration, dictation, device pairing, remote access and the upstream updater. The desktop connects to its embedded service over loopback. Updates are manual.
+- The portable app supports desktop notifications, interactive HTML and image previews.
 
 ## Building or switching from Verre
 
 1. Follow the [Windows x64 build guide](docs/windows-r3.md) to produce `Vedex.exe`. The EXE bundles the WebView2 loader. Windows still needs the WebView2 runtime.
 2. Quit Verre, including its tray process. Vedex reuses `%USERPROFILE%\.verre` or your existing `VERRE_HOME`. Keep your current profile and update any shortcuts or login entries that point to the old executable.
-3. The main package works on its own. If you use the optional hosts, keep `browser-host` and `computer-host` beside the EXE. Enable them through Codex's extra arguments and update absolute paths if you move the installation.
 
 [MIT license](LICENSE) · [Third-party notices](apps/web/THIRD_PARTY_NOTICES.md)

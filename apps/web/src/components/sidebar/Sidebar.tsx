@@ -106,7 +106,7 @@ function StatusLabel({ thread, iconOnly }: { thread: ThreadSummary; iconOnly?: b
 
 const ROW_HEIGHT = { project: 40, thread: 37, more: 29, empty: 29, loadall: 37, section: 40, heading: 32, subgroup: 30 } as const;
 
-type Heading = "pinned" | "quick" | "projects";
+type Heading = "quick" | "projects";
 
 type SidebarRow =
   | { kind: "project"; key: string; project: Pick<Project, "path" | "name" | "exists" | "pinned" | "hidden">; suffix?: string; count: number; archivable: number; collapsed: boolean; attention: string | null }
@@ -684,7 +684,7 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
 
 function HeadingRow({ row }: { row: Extract<SidebarRow, { kind: "heading" }> }) {
   const t = useT();
-  const label = row.heading === "pinned" ? t("thread.pinned") : row.heading === "quick" ? t("sidebar.quickChats") : t("sidebar.projects");
+  const label = row.heading === "quick" ? t("sidebar.quickChats") : t("sidebar.projects");
   return (
     <div className="flex h-full items-end gap-2 px-(--sidebar-row-content-inset) pb-1 text-xs font-medium text-sidebar-muted-foreground">
       <span className="min-w-0 flex-1 truncate">{label}</span>
@@ -1132,12 +1132,6 @@ export function SidebarContent() {
     const quickKey = (key: string) => isQuickChatFolder(key, projects, app);
     const visiblePath = (key: string) => filters.showHidden || !hiddenPaths.has(key);
 
-    const pinnedThreads = all.filter(
-      (thread) =>
-        thread.pinned &&
-        matches(thread) &&
-        visiblePath(worktreeParent.get(normalize(thread.cwd))?.mainKey ?? normalize(thread.cwd)),
-    );
     const quick = [...byProject.entries()]
       .filter(([key]) => quickKey(key) && visiblePath(key))
       .flatMap(([, list]) => list)
@@ -1192,7 +1186,7 @@ export function SidebarContent() {
       workspaces.sort((a, b) => Number(b.project.pinned) - Number(a.project.pinned) || b.latest - a.latest);
     }
     missing.sort((a, b) => b.latest - a.latest);
-    return { workspaces, missing, other, quick, pinnedThreads, worktreeParent, suffixes, loaded };
+    return { workspaces, missing, other, quick, worktreeParent, suffixes, loaded };
   }, [threads, schedules.hidden, projects, worktrees, unreadCompleted, filters, settings, app, hideDisabled, activeId, openSummary, scope, scoped, manualOrder]);
 
   useEffect(() => {
@@ -1246,7 +1240,7 @@ export function SidebarContent() {
     const explicit = (path: string): boolean | undefined => projectExpanded[path] ?? projectExpanded[normalize(path)];
     const activeThread = activeId ? (threads[activeId] ?? openSummary) : undefined;
 
-    const pushThread = (thread: ThreadSummary, section: "pinned" | "quick" | "project", context?: string) => {
+    const pushThread = (thread: ThreadSummary, section: "quick" | "project", context?: string) => {
       const inProject = section === "project";
       const open = thread.childCount > 0 && !!childrenOpen[thread.id];
       out.push({ kind: "thread", key: `${section}:${thread.id}`, thread, inProject, context, childrenOpen: open });
@@ -1257,13 +1251,6 @@ export function SidebarContent() {
       }
       for (const child of children) out.push({ kind: "thread", key: `c:${section}:${thread.id}:${child.id}`, thread: child, inProject, parentId: thread.id });
     };
-
-    if (groups.pinnedThreads.length > 0) {
-      out.push({ kind: "heading", key: "h:pinned", heading: "pinned", count: groups.pinnedThreads.length });
-      for (const thread of groups.pinnedThreads) {
-        pushThread(thread, "pinned", isQuickChatFolder(thread.cwd, projects, app) ? t("sidebar.quickChats") : basename(thread.cwd) || undefined);
-      }
-    }
 
     const quickSection = () => {
       const quick = groups.quick;
@@ -1410,8 +1397,6 @@ export function SidebarContent() {
     scoped,
     filters.showInternal,
     t,
-    app,
-    projects,
     projectCursors,
     threadsCursor,
     sidebarOrder,

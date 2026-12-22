@@ -1505,7 +1505,7 @@ function AboutSection() {
       <SectionTitle title={t("settings.about")} />
       <Group>
         <Row label={t("settings.version")}>
-          <span className="font-mono text-xs text-muted-foreground">{app?.version} R28</span>
+          <span className="font-mono text-xs text-muted-foreground">{app?.version} R29</span>
         </Row>
         <Row label={t("settings.host")}>
           <span className="font-mono text-xs text-muted-foreground">
