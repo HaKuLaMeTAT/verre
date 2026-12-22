@@ -31,6 +31,7 @@ pub struct WindowTheme {
 }
 
 pub struct Core {
+    pub(crate) schedules: crate::schedules::Scheduler,
     #[cfg(feature = "acp")]
     pub(crate) dsh_balance: Mutex<crate::registry::dsh_balance::BalanceCache>,
     registry: RwLock<Arc<Registry>>,
@@ -100,7 +101,9 @@ impl Core {
             Err(error) => home.log(&format!("Could not read Vedex session origins: {error}")),
         }
         let external_rate_limits = rate_limits::load(home.root()).unwrap_or_default();
+        let schedules = crate::schedules::Scheduler::load(home.root());
         Arc::new(Self {
+            schedules,
             home,
             #[cfg(feature = "acp")]
             dsh_balance: Mutex::default(),
@@ -553,6 +556,7 @@ impl Core {
         let mut last_upkeep = None::<std::time::Instant>;
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
+            self.schedules.check_clock();
             let minutes = self.home.idle_release_minutes();
             let idle = (minutes != 0).then(|| Duration::from_secs(u64::from(minutes) * 60));
             self.sessions.maintenance(idle).await;

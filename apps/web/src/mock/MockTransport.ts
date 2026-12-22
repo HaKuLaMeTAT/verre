@@ -887,6 +887,8 @@ export class MockTransport implements Transport {
       return {};
     },
     "app.ping": () => ({}),
+    "schedules.list": () => [],
+    "schedules.change": () => { throw new Error("Scheduling requires the desktop backend"); },
     "app.notify": () => ({}),
     "app.setBadge": () => ({}),
     "app.presence": () => ({}),

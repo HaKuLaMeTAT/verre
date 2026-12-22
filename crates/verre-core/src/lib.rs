@@ -12,6 +12,7 @@ mod manage;
 mod presence;
 mod rate_limits;
 pub mod registry;
+mod schedules;
 pub mod server;
 pub mod service;
 mod sessions;

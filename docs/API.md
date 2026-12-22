@@ -31,6 +31,8 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 |---|---|---|---|
 | `app.hello` | `HelloParams` | `AppInfo` | First call on every connection. |
 | `app.ping` | `Empty` | `Empty` | Checks that an authenticated connection can still receive replies. |
+| `schedules.list` | `Empty` | `Schedule[]` | Local schedules with current deadlines and recent runs. Timestamps are Unix milliseconds. |
+| `schedules.change` | `ScheduleChange` | `Empty` | Create or edit a spec, toggle enabled state, delete, or run once. Manual runs are independent of the next scheduled time. |
 | `agents.computerPaths` | `Empty` | `[string, string]` | Local Windows desktop only. Resolve the installed Codex Node runtime and the adjacent Computer Use adapter for the editable preset. Never launches tools or grants app access. |
 | `agents.browserPaths` | `Empty` | `[string, string, string]` | Local Windows desktop only. Resolve Node, the optional adjacent Playwright MCP CLI and the local output path for the editable Codex preset. Does not start a browser or change settings. |
 | `agents.dshBalance` | `Empty` | `DshBalance` | Local desktop only. On-demand balance from the installed DSH web card, decimal string and currency, cached for 60 seconds. |
@@ -92,6 +94,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 `ServerEvent` in `verre-proto`:
 
 - `thread.event`: for opened threads only; `seq` increases by one per thread. `ThreadEvent` is `item_added`, `item_updated`, `text_delta`, `summary`, `options`, `commands` or `usage`.
+- `schedules.changed` carries no data. Read the task list again when the configuration or a run changes.
 - `thread.completed`: the native runtime confirmed a live turn ended with a normal stop reason. Emitted once per turn and never inferred from history, idle status, or startup events. Carries `{ thread: ThreadSummary }` and reaches all connections.
 - `threads.upserted` / `threads.removed`: the thread list changed (new session, title, status, link, history refresh). Sent to every connection.
 - `agents.changed`: a single agent with a newly observed official rate-limit snapshot. The core also broadcasts the updated agent list via `agents.updated`.

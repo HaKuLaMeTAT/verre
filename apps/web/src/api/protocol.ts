@@ -73,7 +73,40 @@ import type { WorktreesResult } from "./bindings/WorktreesResult";
 
 export const PROTOCOL_VERSION = 1;
 
+export type ScheduleSpec = {
+  id: string;
+  name: string;
+  agentId: "codex" | "deepseek";
+  cwd: string;
+  prompt: string;
+  model: string;
+  effort: string;
+  kind: "once" | "daily" | "weekdays" | "weekly" | "interval";
+  time: string;
+  date: string;
+  weekday: number;
+  minutes: number;
+};
+
+export type Schedule = {
+  spec: ScheduleSpec;
+  next: number | null;
+  runs: {
+    at: number;
+    threadId: string | null;
+    status: "queued" | "starting" | "running" | "awaiting_input" | "completed" | "failed" | "interrupted";
+    error: string | null;
+  }[];
+};
+
+export type ScheduleChange =
+  | { action: "create" | "edit"; spec: ScheduleSpec }
+  | { action: "run" | "delete"; id: string }
+  | { action: "toggle"; id: string; enabled: boolean };
+
 export interface Methods {
+  "schedules.list": [Empty, Schedule[]];
+  "schedules.change": [ScheduleChange, Empty];
   "app.hello": [HelloParams, AppInfo];
   "app.ping": [Empty, Empty];
   "agents.computerPaths": [Empty, [string, string]];

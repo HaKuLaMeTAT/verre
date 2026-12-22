@@ -478,6 +478,11 @@ async fn call(
             core.set_badge(params);
             empty()
         }
+        "schedules.list" => output(core.schedules.list()?),
+        "schedules.change" => {
+            core.change_schedule(parse(params)?)?;
+            empty()
+        }
         "settings.get" => output(core.home.settings()),
         "prefs.get" => output(Prefs {
             prefs: core.home.prefs(client.device_key()),

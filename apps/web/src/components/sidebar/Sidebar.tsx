@@ -44,6 +44,7 @@ import { type SidebarScope, setManualProjectOrder, setSidebarGroupOpen, setSideb
 import { actions, hasUnseenFailure, hiddenProjectKeys, isCatalogStub, needsThreadAttention, useCanManageHost, useDisplayedThreads, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
+import { Schedules, useSchedules } from "../Schedules";
 import { UsageOverviewButton } from "../chat/RateLimits";
 import { DeleteThreadDialog } from "../DeleteThreadDialog";
 import { FolderBrowser } from "../FolderBrowser";
@@ -1074,9 +1075,10 @@ export function SidebarContent() {
     }
   }, [projects, app]);
 
+  const schedules = useSchedules(connection === "open");
   const groups = useMemo(() => {
     const all = Object.values(threads)
-      .filter((thread) => !thread.parent)
+      .filter((thread) => !thread.parent && !schedules.hidden.has(thread.id))
       .sort((a, b) => b.updatedAt - a.updatedAt);
     const disabled = (agentId: string) =>
       hideDisabled && settings?.agents[agentId]?.enabled === false && !filters.agentIds.includes(agentId);
@@ -1191,7 +1193,7 @@ export function SidebarContent() {
     }
     missing.sort((a, b) => b.latest - a.latest);
     return { workspaces, missing, other, quick, pinnedThreads, worktreeParent, suffixes, loaded };
-  }, [threads, projects, worktrees, unreadCompleted, filters, settings, app, hideDisabled, activeId, openSummary, scope, scoped, manualOrder]);
+  }, [threads, schedules.hidden, projects, worktrees, unreadCompleted, filters, settings, app, hideDisabled, activeId, openSummary, scope, scoped, manualOrder]);
 
   useEffect(() => {
     if (!manualOrder.length) return;
@@ -1507,6 +1509,7 @@ export function SidebarContent() {
               </button>
             </Tip>
             <UsageOverviewButton />
+            <Schedules tasks={schedules.tasks} error={schedules.error} />
           </div>
           {connection !== "open" ? (
             <Tip label={t("conn.lost")}>

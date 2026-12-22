@@ -16,6 +16,7 @@ antigravity-store = ["acp", "dep:verre-store-antigravity"]
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = "0.3"
 humantime = "2"
 ignore = "0.4"

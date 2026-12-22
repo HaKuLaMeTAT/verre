@@ -165,6 +165,10 @@ The web client recognizes standalone `visualize` references and inline citations
 
 ## Background work
 
+The local scheduler persists specs and up to 100 recent runs per task in `schedules.json` under the locked data directory. Prompts are stored in plain text. Deleting a schedule removes its records and keeps native conversations. The sidebar excludes threads linked to retained records. A run opens a fresh conversation via the standard agent start path. Only model and reasoning selections are forwarded. Existing permissions and approvals apply.
+
+An async worker sleeps until the earliest deadline or a change. The existing maintenance tick checks the deadline after suspend. Active turns are checked at five-second intervals. A reservation is persisted before launch. A pending run blocks another launch of the same task. Missed deadlines at startup or at least 15 seconds late are skipped. Interrupted launches are never retried automatically. Weekdays mean Monday through Friday in local time. Intervals start on enable or edit. A paused task stays paused on edit.
+
 An agent's tools can leave processes running after its turn ends (background shells, delegated agents). Each runtime records its existing child processes before the first user prompt. Live descendants that appear after that snapshot count as possible background work across turns and sessions on that runtime. Idle release waits for them because releasing the agent process ends its tree. `threads.detach` refuses with `background_work` until the client confirms with `force`. Live Codex edits keep the shared server and subscription intact. A nonempty or inconclusive thread/backgroundTerminals/list result requires confirmation before thread/revert. Other agents retain their release checks. Conversation rollback has its own `allowBackgroundRelease` confirmation and rechecks the conversation before releasing the session. Every release is logged with its reason. Verre never prompts the agent when background work finishes; whether the agent resumes on its own is native behaviour.
 
 ## Links between agents

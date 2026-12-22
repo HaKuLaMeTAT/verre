@@ -109,6 +109,8 @@ pub enum ServerEvent {
     /// Settings changed where new quick chats are kept.
     #[serde(rename = "storage.updated")]
     StorageUpdated { status: StorageStatus },
+    #[serde(rename = "schedules.changed")]
+    SchedulesChanged {},
     /// Focus a specific thread, for example after a notification click.
     #[serde(rename = "app.navigate")]
     AppNavigate { thread_id: String },

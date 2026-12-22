@@ -743,7 +743,7 @@ pub(crate) fn device_token_hash(token: &str) -> String {
     format!("sha256:{:x}", Sha256::digest(token.as_bytes()))
 }
 
-fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+pub(crate) fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     match File::open(path) {
         Ok(file) => serde_json::from_reader(BufReader::new(file))
             .map(Some)
@@ -753,7 +753,7 @@ fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     }
 }
 
-fn write(path: &Path, value: &impl Serialize) -> Result<()> {
+pub(crate) fn write(path: &Path, value: &impl Serialize) -> Result<()> {
     atomic(path, |file| {
         serde_json::to_writer_pretty(&mut *file, value)?;
         file.write_all(b"\n")
@@ -764,6 +764,21 @@ fn atomic(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> Resul
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap()).map_err(internal)?;
     write(tmp.as_file_mut()).map_err(internal)?;
     tmp.as_file().sync_all().map_err(internal)?;
+    // Windows readers may briefly hold the schedule file without delete sharing.
+    // Retry the rename only, never the mutation that reserved an agent launch.
+    #[cfg(windows)]
+    if path.ends_with("schedules.json") {
+        for ms in [20, 50, 100, 200] {
+            match tmp.persist(path) {
+                Ok(_) => return Ok(()),
+                Err(e) if matches!(e.error.raw_os_error(), Some(5 | 32 | 33)) => {
+                    tmp = e.file;
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                }
+                Err(e) => return Err(internal(e)),
+            }
+        }
+    }
     tmp.persist(path).map_err(internal)?;
     Ok(())
 }
