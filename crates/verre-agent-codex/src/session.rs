@@ -653,8 +653,34 @@ impl Live {
         }]
         .as_u64()
         .unwrap_or_default();
+        if delta.is_empty() {
+            return;
+        }
         let parts = state.reasoning.entry(id.into()).or_default();
-        parts.entry((full_text, index)).or_default().push_str(delta);
+        let key = (full_text, index);
+        let append = parts.last_key_value().is_none_or(|(last, _)| *last <= key);
+        let part = parts.entry(key).or_default();
+        let new_part = part.is_empty();
+        part.push_str(delta);
+        // Only an insertion before another part requires reassembling the message.
+        if append {
+            let item = self.text_item(state, id, turn, true);
+            if let ItemKind::Reasoning { text, .. } = &mut item.kind {
+                let suffix = if new_part && !text.is_empty() {
+                    format!("
+
+{delta}")
+                } else {
+                    delta.to_owned()
+                };
+                text.push_str(&suffix);
+                self.emit(SessionEvent::TextDelta {
+                    item_id: id.into(),
+                    delta: suffix,
+                });
+            }
+            return;
+        }
         let reasoning = parts
             .values()
             .filter(|part| !part.is_empty())
@@ -714,7 +740,14 @@ impl Live {
         };
         if let ItemKind::ToolCall(tool) = &mut item.kind {
             if let Some(ToolContent::Terminal { output, .. }) = tool.content.first_mut() {
-                output.push_str(delta);
+                if !delta.is_empty() {
+                    output.push_str(delta);
+                    self.emit(SessionEvent::TextDelta {
+                        item_id: item.id.clone(),
+                        delta: delta.into(),
+                    });
+                }
+                return;
             } else if let Some(ToolContent::Text { text }) = tool.content.last_mut() {
                 text.push_str(delta);
             } else {

@@ -209,6 +209,33 @@ impl Sessions {
     }
 }
 
+// Concatenate only consecutive deltas for one item, before allocating sequence numbers.
+// A different item or any control event must immediately end the batch.
+async fn collect_text(
+    events: &mut mpsc::UnboundedReceiver<SessionEvent>,
+    item_id: &str,
+    text: &mut String,
+) -> Option<SessionEvent> {
+    let until = tokio::time::Instant::now() + Duration::from_millis(8);
+    for _ in 1..512 {
+        if text.len() >= 16 * 1024 || tokio::time::Instant::now() >= until {
+            break;
+        }
+        let Ok(Some(next)) = tokio::time::timeout_at(until, events.recv()).await else {
+            break;
+        };
+        match next {
+            SessionEvent::TextDelta { item_id: id, delta }
+                if id == item_id && delta.len() <= 16 * 1024 - text.len() =>
+            {
+                text.push_str(&delta);
+            }
+            other => return Some(other),
+        }
+    }
+    None
+}
+
 // Only these events are replaceable full snapshots. Never fold text deltas,
 // approvals, terminal states or progress from another call into a batch.
 fn mcp_progress_id(event: &SessionEvent) -> Option<&str> {
@@ -1096,6 +1123,7 @@ impl Thread {
         let thread = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut pending = None;
+            let mut last_text = None;
             loop {
                 let mut event = match pending.take() {
                     Some(event) => event,
@@ -1104,6 +1132,16 @@ impl Thread {
                         None => break,
                     },
                 };
+                if let SessionEvent::TextDelta { item_id, delta } = &mut event {
+                    if last_text.as_ref() == Some(item_id) {
+                        pending = collect_text(&mut events, item_id, delta).await;
+                    } else {
+                        // Deliver the first token immediately, even if the next one is slow.
+                        last_text = Some(item_id.clone());
+                    }
+                } else {
+                    last_text = None;
+                }
                 if mcp_progress_id(&event).is_some() {
                     let until = tokio::time::Instant::now() + Duration::from_millis(32);
                     for _ in 1..64 {
@@ -1158,6 +1196,13 @@ impl Thread {
             return false;
         }
         state.last_activity = Instant::now();
+        if let SessionEvent::TextDelta { item_id, delta } = event {
+            if let Some(update) = state.delta(item_id, delta) {
+                state.index_dirty = true;
+                state.emit(&core, update);
+            }
+            return true;
+        }
         let before = state.summary.clone();
         let status_before = state.status;
         let usage_before = state.usage.clone();
@@ -1205,10 +1250,7 @@ impl Thread {
                 }
                 Some(state.item(draft))
             }
-            SessionEvent::TextDelta { item_id, delta } => {
-                state.index_dirty = true;
-                state.delta(item_id, delta)
-            }
+            SessionEvent::TextDelta { .. } => unreachable!("handled before snapshotting"),
             SessionEvent::UserMessageAlias { item_id, native_id } => {
                 state.native_user_ids.insert(item_id, native_id);
                 None
@@ -3031,6 +3073,12 @@ impl Timeline {
             ItemKind::AgentMessage { text, .. } | ItemKind::Reasoning { text, .. } => {
                 text.push_str(&delta)
             }
+            ItemKind::ToolCall(tool) => {
+                let ToolContent::Terminal { output, .. } = tool.content.first_mut()? else {
+                    return None;
+                };
+                output.push_str(&delta);
+            }
             _ => return None,
         }
         Some(ThreadEvent::TextDelta { item_id, delta })
@@ -4168,6 +4216,67 @@ mod tests {
         state.summary.live = true;
         let generation = state.generation;
         (Arc::new(Thread::new(core, state)), generation)
+    }
+
+    #[test]
+    fn terminal_deltas_extend_only_the_matching_live_output() {
+        let mut state = Timeline::new(new_summary("codex", "test", "test".into(), None));
+        let tool = ToolCall {
+            call_id: "cmd".into(),
+            kind: ToolKind::Execute,
+            name: None,
+            title: "echo".into(),
+            status: ToolStatus::InProgress,
+            input: None,
+            output: None,
+            content: vec![ToolContent::Terminal {
+                command: Some("echo".into()),
+                cwd: None,
+                output: "first".into(),
+                exit_code: None,
+            }],
+            locations: vec![],
+            child_thread_ids: vec![],
+        };
+        state.item(ItemDraft {
+            id: "cmd".into(),
+            ts: None,
+            turn_id: Some("turn".into()),
+            kind: ItemKind::ToolCall(tool),
+        });
+        assert!(state.delta("missing".into(), "bad".into()).is_none());
+        assert!(matches!(
+            state.delta("cmd".into(), " second".into()),
+            Some(ThreadEvent::TextDelta { delta, .. }) if delta == " second"
+        ));
+        let ItemKind::ToolCall(tool) = &state.items[0].kind else { panic!("missing terminal") };
+        assert!(matches!(&tool.content[0], ToolContent::Terminal { output, .. } if output == "first second"));
+    }
+
+    #[tokio::test]
+    async fn text_batches_preserve_order_boundaries_and_disconnect_tail() {
+        let chunk = |id: &str, text: &str| SessionEvent::TextDelta {
+            item_id: id.into(),
+            delta: text.into(),
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let end = SessionEvent::Status(ThreadStatus::Idle);
+        for event in [chunk("a", "B"), chunk("b", "C"), end.clone(), chunk("b", "D")] {
+            tx.send(event).unwrap();
+        }
+        drop(tx);
+        let mut text = String::from("A");
+        assert_eq!(collect_text(&mut rx, "a", &mut text).await, Some(chunk("b", "C")));
+        assert_eq!(text, "AB");
+        let mut text = String::from("C");
+        assert_eq!(collect_text(&mut rx, "b", &mut text).await, Some(end));
+        assert_eq!(collect_text(&mut rx, "b", &mut text).await, None);
+        assert_eq!(text, "CD");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tx.send(chunk("a", "XX")).unwrap();
+        let mut full = "a".repeat(16 * 1024 - 1);
+        assert_eq!(collect_text(&mut rx, "a", &mut full).await, Some(chunk("a", "XX")));
+        assert_eq!(full.len(), 16 * 1024 - 1);
     }
 
     #[tokio::test]

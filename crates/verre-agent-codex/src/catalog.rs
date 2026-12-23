@@ -52,17 +52,22 @@ impl Catalog {
                 unread.get_or_insert(error.message);
             }
         };
-        match app.call("collaborationMode/list", json!({})).await {
+        // Keep the reads scoped to this project and this request. No cached policy decisions.
+        let params = cwd.map_or_else(|| json!({}), |cwd| json!({"cwd": cwd}));
+        let (modes, permissions, config, requirements) = tokio::join!(
+            app.call("collaborationMode/list", json!({})),
+            pages(app, "permissionProfile/list", params.clone()),
+            app.call("config/read", params),
+            app.call("configRequirements/read", json!({})),
+        );
+        match modes {
             Ok(response) => catalog.modes = array(&response["data"]).to_vec(),
             Err(error) => note(error),
         }
-        let params = cwd.map_or_else(|| json!({}), |cwd| json!({"cwd": cwd}));
-        match pages(app, "permissionProfile/list", params).await {
+        match permissions {
             Ok(permissions) => catalog.permissions = permissions,
             Err(error) => note(error),
         }
-        let params = cwd.map_or_else(|| json!({}), |cwd| json!({"cwd": cwd}));
-        let config = app.call("config/read", params).await;
         if let Err(error) = &config {
             note(error.clone());
         }
@@ -94,7 +99,7 @@ impl Catalog {
                 }
             });
         }
-        let requirements = match app.call("configRequirements/read", json!({})).await {
+        let requirements = match requirements {
             Ok(mut response) => response["requirements"].take(),
             Err(error) => {
                 note(error);

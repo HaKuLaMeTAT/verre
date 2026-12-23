@@ -735,7 +735,7 @@ pub enum ThreadEvent {
     ItemUpdated {
         item: Item,
     },
-    /// Append to the `text` of a streaming agent message or reasoning item.
+    /// Append to streaming text or to the first terminal content block of a tool call.
     TextDelta {
         item_id: String,
         delta: String,

@@ -611,11 +611,11 @@ function mergeSummaries(threads: ThreadSummary[]) {
   if (unreadChanged) saveUnreadCompleted(unreadCompleted);
 }
 
-function applyThreadEvent(threadId: string, event: ThreadEvent) {
+function applyThreadEvent(threadId: string, seq: number, event: ThreadEvent) {
   switch (event.type) {
     case "item_added":
     case "item_updated":
-      patchOpen(threadId, (thread) => ({ items: upsertItem(thread.items, event.item) }));
+      patchOpen(threadId, (thread) => ({ seq, items: upsertItem(thread.items, event.item) }));
       if (event.item.type === "request" && event.item.resolution) forgetQuestionProgress(threadId, event.item.requestId);
       if (event.item.type === "tool_call" && event.item.childThreadIds.length > 0) {
         syncMissingChildren(threadId, [event.item]);
@@ -623,6 +623,7 @@ function applyThreadEvent(threadId: string, event: ThreadEvent) {
       break;
     case "summary": {
       const previousChildCount = get().open[threadId]?.summary.childCount ?? get().threads[threadId]?.childCount ?? 0;
+      patchOpen(threadId, () => ({ seq }));
       mergeSummaries([event.thread]);
       if (event.thread.childCount > previousChildCount) {
         syncMissingChildren(threadId, [], event.thread.childCount, previousChildCount);
@@ -630,18 +631,46 @@ function applyThreadEvent(threadId: string, event: ThreadEvent) {
       break;
     }
     case "options":
-      patchOpen(threadId, () => ({ options: event.options }));
+      patchOpen(threadId, () => ({ seq, options: event.options }));
       break;
     case "commands":
-      patchOpen(threadId, () => ({ commands: event.commands }));
+      patchOpen(threadId, () => ({ seq, commands: event.commands }));
       break;
     case "usage":
-      patchOpen(threadId, () => ({ usage: event.usage }));
+      patchOpen(threadId, () => ({ seq, usage: event.usage }));
       break;
     case "queue":
-      patchOpen(threadId, () => ({ queue: event.messages }));
+      patchOpen(threadId, () => ({ seq, queue: event.messages }));
       break;
   }
+}
+
+// One snapshot per thread at a time. A newer gap can arrive after the server took
+// the snapshot but before the browser received it. Recheck its high-water mark once.
+const gaps = new Map<string, { request: Promise<void>; through: number; again: boolean }>();
+
+function recoverGap(threadId: string, seq?: number) {
+  const inflight = opening.get(threadId);
+  const current = gaps.get(threadId);
+  if (current && current.request === inflight) {
+    if (seq === undefined) current.again = true;
+    else current.through = Math.max(current.through, seq);
+    return;
+  }
+  const request = inflight ?? actions.openThread(threadId, true, true);
+  const generation = generations.get(threadId);
+  const gap = { request, through: seq ?? 0, again: !!inflight && seq === undefined };
+  gaps.set(threadId, gap);
+  void request.then(() => {
+    if (gaps.get(threadId) !== gap) return;
+    gaps.delete(threadId);
+    const thread = get().open[threadId];
+    if (!thread || generations.get(threadId) !== generation) return;
+    if (gap.again || gap.through > thread.seq) recoverGap(threadId);
+  }, () => {
+    // openThread already reported the error. Don't loop on a disconnected core.
+    if (gaps.get(threadId) === gap) gaps.delete(threadId);
+  });
 }
 
 // Batch adjacent deltas only. Flush before other events so terminal states,
@@ -658,19 +687,25 @@ function flushStream() {
   const seq = first + parts.length - 1;
   if (!thread || thread.seq >= seq) return;
   if (thread.seq + 1 < first) {
-    void actions.openThread(threadId, true);
+    recoverGap(threadId, seq);
     return;
   }
   const index = thread.items.findLastIndex((item) => item.id === itemId);
   const item = thread.items[index];
-  if (item?.type !== "agent_message" && item?.type !== "reasoning") {
+  // A concurrent snapshot may already contain a prefix of the batch.
+  const suffix = parts.slice(thread.seq + 1 - first).join("");
+  let updated: Item;
+  if (item?.type === "agent_message" || item?.type === "reasoning") {
+    updated = { ...item, text: item.text + suffix };
+  } else if (item?.type === "tool_call" && item.content[0]?.type === "terminal") {
+    const terminal = item.content[0];
+    updated = { ...item, content: [{ ...terminal, output: terminal.output + suffix }, ...item.content.slice(1)] };
+  } else {
     patchOpen(threadId, () => ({ seq }));
     return;
   }
-  // A concurrent snapshot may already contain a prefix of the batch.
-  const text = item.text + parts.slice(thread.seq + 1 - first).join("");
   const items = thread.items.slice();
-  items[index] = { ...item, text };
+  items[index] = updated;
   patchOpen(threadId, () => ({ seq, items }));
 }
 
@@ -687,10 +722,17 @@ function handleEvent(event: ServerEvent) {
     const thread = get().open[threadId];
     if (!thread || seq <= thread.seq) return;
     if (seq !== thread.seq + 1) {
-      void actions.openThread(threadId, true);
+      recoverGap(threadId, seq);
       return;
     }
-    const delay = document.hidden || getDesktopChrome().hidden ? 160 : 32;
+    const tail = thread.items.at(-1);
+    if (tail?.id === itemId && (tail.type === "agent_message" || tail.type === "reasoning") && !tail.text && delta) {
+      const items = thread.items.slice();
+      items[items.length - 1] = { ...tail, text: delta };
+      patchOpen(threadId, () => ({ seq, items }));
+      return;
+    }
+    const delay = document.hidden || getDesktopChrome().hidden ? 160 : 24;
     stream = { threadId, itemId, first: seq, parts: [delta], timer: window.setTimeout(flushStream, delay) };
     return;
   }
@@ -701,11 +743,10 @@ function handleEvent(event: ServerEvent) {
       const thread = get().open[threadId];
       if (!thread || seq <= thread.seq) return;
       if (seq !== thread.seq + 1) {
-        void actions.openThread(threadId, true);
+        recoverGap(threadId, seq);
         return;
       }
-      patchOpen(threadId, () => ({ seq }));
-      applyThreadEvent(threadId, event.data.event);
+      applyThreadEvent(threadId, seq, event.data.event);
       break;
     }
     case "threads.upserted":
@@ -726,6 +767,7 @@ function handleEvent(event: ServerEvent) {
       const pendingEdits = { ...get().pendingEdits };
       let unreadChanged = false;
       for (const id of event.data.threadIds) {
+        if (opening.has(id)) generations.set(id, (generations.get(id) ?? 0) + 1);
         delete pendingEdits[id];
         delete threads[id];
         delete sideDrafts[id];
@@ -781,7 +823,7 @@ function handleEvent(event: ServerEvent) {
       break;
     case "app.resync":
       void loadLists().catch((error) => toast.error(errorMessage(error)));
-      for (const id of Object.keys(get().open)) void actions.openThread(id, true).catch(() => undefined);
+      for (const id of Object.keys(get().open)) recoverGap(id);
       break;
   }
 }
@@ -1735,7 +1777,7 @@ export const actions = {
     })()
       .catch((error) => {
         const disconnected = error instanceof RpcFailure && error.code === "disconnected";
-        if (!disconnected && (generations.get(threadId) !== generation || !abandonResume(threadId, error))) {
+        if (!disconnected && generations.get(threadId) === generation && !abandonResume(threadId, error)) {
           toast.error(errorMessage(error));
         }
         throw error;
@@ -2004,7 +2046,7 @@ export const actions = {
       return options.some((option) => option.id === optionId && option.currentValue === value);
     } catch (error) {
       toast.error(errorMessage(error));
-      if (get().open[threadId]?.options === submitted) void actions.openThread(threadId, true);
+      if (get().open[threadId]?.options === submitted) recoverGap(threadId);
       return false;
     }
   },

@@ -1,5 +1,5 @@
 import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { ThreadTurn } from "~/api/bindings/ThreadTurn";
 import type { Item } from "~/api/types";
@@ -10,8 +10,8 @@ import { useStore } from "~/state/store";
 import { Button } from "../ui/button";
 import { Tip } from "../ui/overlay";
 import { questionReplies } from "./questionForm";
+import { type TurnView, stepTarget, turnPreview } from "./turnNavigation";
 
-const PREVIEW = 160;
 const SPACING = 8;
 const STRIP_LEFT = 16;
 const STRIP_WIDTH = 24;
@@ -20,11 +20,6 @@ export const TURN_RAIL_GUTTER = STRIP_LEFT + STRIP_WIDTH + 8;
 /** How far below the top edge a jumped-to prompt lands. */
 export const TURN_TARGET_OFFSET = 24;
 
-function preview(text: string) {
-  const flat = text.split(/\s+/).filter(Boolean).join(" ");
-  return [...flat].length > PREVIEW ? `${[...flat].slice(0, PREVIEW).join("")}…` : flat;
-}
-
 function turnsFromItems(threadId: string, items: Item[]): ThreadTurn[] {
   const turns: ThreadTurn[] = [];
   for (const item of items) {
@@ -32,10 +27,10 @@ function turnsFromItems(threadId: string, items: Item[]): ThreadTurn[] {
       const text = item.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join(" ");
       const replies = threadId.startsWith("codex:") && item.content.length === 1 ? questionReplies(text) : null;
       const prompt = replies?.map((row) => row.answer).join(" · ") ?? text;
-      turns.push({ itemId: item.id, ordinal: item.ordinal, prompt: preview(prompt), reply: null });
+      turns.push({ itemId: item.id, ordinal: item.ordinal, prompt: turnPreview(prompt), reply: null });
     } else if (item.type === "agent_message" && item.text.trim()) {
       const turn = turns.at(-1);
-      if (turn) turn.reply = preview(item.text);
+      if (turn) turn.reply = turnPreview(item.text);
     }
   }
   return turns;
@@ -70,33 +65,6 @@ export function useThreadTurns(threadId: string, items: Item[], enabled: boolean
   }, [enabled, older, items, threadId]);
 }
 
-/** Which turns the viewport shows. `current` prefers the first prompt in view, otherwise the turn
- * being read; it is what previous and next step from. */
-export type TurnView = { current: number; first: number; last: number };
-
-export function turnView(turns: ThreadTurn[], top: number, bottom: number): TurnView | null {
-  if (turns.length === 0) return null;
-  let first = -1;
-  let last = -1;
-  for (let index = 0; index < turns.length; index++) {
-    const nextStart = turns[index + 1]?.ordinal ?? Number.POSITIVE_INFINITY;
-    if (turns[index]!.ordinal <= bottom && nextStart > top) {
-      if (first < 0) first = index;
-      last = index;
-    }
-  }
-  const firstBelowTop = turns.findIndex((turn) => turn.ordinal >= top);
-  const current =
-    firstBelowTop < 0 ? turns.length - 1 : turns[firstBelowTop]!.ordinal <= bottom ? firstBelowTop : firstBelowTop - 1;
-  return { current, first, last };
-}
-
-/** The turn previous or next leads to; `current` is -1 while the reader is above the first prompt. */
-export function stepTarget(turns: ThreadTurn[], view: TurnView | null, delta: -1 | 1, atEnd: boolean): ThreadTurn | undefined {
-  if (!view || (delta > 0 && atEnd)) return undefined;
-  return turns[view.current + delta];
-}
-
 const steppers = new Set<(delta: -1 | 1) => void>();
 
 /** Moves the primary timeline to the previous or next turn. */
@@ -124,7 +92,34 @@ function fisheye(distance: number | null) {
   return "scale-x-[0.333]";
 }
 
-/** A short rail in the left gutter with one strip per user turn, modelled on T3 Code's timeline
+// Keep the hit target and keyboard navigation at full resolution. Only the decorative
+// marks are sampled when they would otherwise largely paint over each other.
+const RailMarks = memo(function RailMarks({
+  count, first, last, active,
+}: { count: number; first: number; last: number; active: number | null }) {
+  const marks = Math.min(count, 128);
+  const position = (index: number) => Math.round((index / (count - 1)) * (marks - 1));
+  const start = first < 0 ? -1 : position(first);
+  const end = last < 0 ? -1 : position(last);
+  const selected = active === null ? null : position(active);
+  return Array.from({ length: marks }, (_, index) => {
+    const distance = selected === null ? null : Math.abs(index - selected);
+    return (
+      <span
+        key={index}
+        aria-hidden
+        className={cn(
+          "pointer-events-none absolute left-0 h-0.5 w-full origin-left -translate-y-1/2 rounded-full transition-[scale,background-color] duration-150",
+          fisheye(distance),
+          distance === 0 ? "bg-foreground/70" : index >= start && index <= end ? "bg-foreground/50" : "bg-muted-foreground/25",
+        )}
+        style={{ top: `${(index / (marks - 1)) * 100}%` }}
+      />
+    );
+  });
+});
+
+/** A short rail in the left gutter, modelled on T3 Code's timeline
  * minimap. Strips in view are darker; hovering magnifies nearby strips and previews the turn;
  * clicking jumps to it. Rendered only when the gutter has room. */
 export function TurnRail({
@@ -217,22 +212,7 @@ export function TurnRail({
             }
           }}
         >
-          {turns.map((turn, index) => {
-            const inView = !!view && index >= view.first && index <= view.last;
-            const distance = activeIndex === null ? null : Math.abs(index - activeIndex);
-            return (
-              <span
-                key={turn.itemId}
-                aria-hidden
-                className={cn(
-                  "pointer-events-none absolute left-0 h-0.5 w-full origin-left -translate-y-1/2 rounded-full transition-[scale,background-color] duration-150",
-                  fisheye(distance),
-                  distance === 0 ? "bg-foreground/70" : inView ? "bg-foreground/50" : "bg-muted-foreground/25",
-                )}
-                style={{ top: top(index) }}
-              />
-            );
-          })}
+          <RailMarks count={turns.length} first={view?.first ?? -1} last={view?.last ?? -1} active={activeIndex} />
         </button>
         <StepButton
           direction="next"

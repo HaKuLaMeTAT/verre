@@ -775,22 +775,23 @@ async fn test_adapter() {
         )
         .await
         .unwrap();
-    let mut running_output = false;
+    let mut running_output = String::new();
     loop {
-        if let SessionEvent::Item(item) = recv(&mut events).await {
-            if let ItemKind::ToolCall(tool) = item.kind {
-                if tool.kind == ToolKind::Execute
-                    && matches!(&tool.content[0], ToolContent::Terminal { output, .. } if output == "approved\n")
-                {
-                    if tool.status == ToolStatus::Completed {
-                        break;
-                    }
-                    running_output = true;
+        match recv(&mut events).await {
+            SessionEvent::TextDelta { item_id, delta } if item_id == "command" => {
+                running_output.push_str(&delta);
+            }
+            SessionEvent::Item(item) if item.id == "command" => {
+                let ItemKind::ToolCall(tool) = item.kind else { panic!("expected command") };
+                if tool.status == ToolStatus::Completed {
+                    assert!(matches!(&tool.content[0], ToolContent::Terminal { output, exit_code: Some(0), .. } if output == "approved\n"));
+                    break;
                 }
             }
+            _ => {}
         }
     }
-    assert!(running_output);
+    assert_eq!(running_output, "approved\n");
     assert!(first.can_unsubscribe_idle().await);
     assert!(!second.can_unsubscribe_idle().await);
     let options = first.set_option("approvalPolicy", "never").await.unwrap();

@@ -1,5 +1,5 @@
 import { ArrowDownIcon } from "lucide-react";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ThreadTurn } from "~/api/bindings/ThreadTurn";
 import type { ContentBlock, Item, ItemOf, RewindFilesResult } from "~/api/types";
 import { type MessageKey, type Translate, useT } from "~/i18n";
@@ -35,12 +35,10 @@ import {
   TURN_RAIL_GUTTER,
   TURN_TARGET_OFFSET,
   TurnRail,
-  type TurnView,
-  stepTarget,
-  turnView,
   useThreadTurns,
   useTurnStepper,
 } from "./TurnRail";
+import { type TurnView, stepTarget, turnView } from "./turnNavigation";
 import { WorkLogRow } from "./WorkLog";
 import { subagentItems } from "./subagent";
 
@@ -311,7 +309,7 @@ function isRunningStatus(status: string | undefined) {
   return status === "running" || status === "awaiting_input";
 }
 
-function ItemView({
+const ItemView = memo(function ItemView({
   item,
   threadId,
   answerText,
@@ -354,7 +352,7 @@ function ItemView({
     case "turn_end":
       return <TurnEnd item={item} answerText={answerText} isLast={isLastTurn} onFork={onFork} forkLabel={forkLabel} />;
   }
-}
+});
 
 function plural(t: Translate, n: number, one: MessageKey, many: MessageKey) {
   return n === 1 ? t(one) : t(many, { n });
@@ -477,7 +475,7 @@ function WorkingLabel({ startedAt }: { startedAt: number }) {
   );
 }
 
-function TimelineRows({ rows, model, items, threadId, isPrimary }: { rows: Segment[]; model: RowModel; items: Item[]; threadId: string; isPrimary: boolean }) {
+const TimelineRows = memo(function TimelineRows({ rows, model, items, threadId, isPrimary }: { rows: Segment[]; model: RowModel; items: Item[]; threadId: string; isPrimary: boolean }) {
   const t = useT();
   const cwd = useStore((s) => s.open[threadId]?.summary.cwd ?? null);
   const threadStatus = useStore((s) => s.open[threadId]?.summary.status);
@@ -665,7 +663,7 @@ function TimelineRows({ rows, model, items, threadId, isPrimary }: { rows: Segme
       ) : null}
     </ThreadCwdContext>
   );
-}
+});
 
 type EditTarget =
   | { kind: "rollback"; background?: boolean; turnId: string; lastUserMessageId: string; content: ContentBlock[] }

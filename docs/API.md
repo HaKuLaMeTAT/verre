@@ -118,7 +118,7 @@ Listings and searches use the local index immediately. During a rebuild its init
 ## Client rules
 
 - After `threads.open`, apply only events with `seq` greater than the returned `seq`. On a gap or a reconnect, open the thread again and replace the local copy.
-- `text_delta` appends to the `text` of an `agent_message` or `reasoning` item whose `streaming` is true; the final text arrives with `item_updated` and `streaming: false`.
+- `text_delta` appends to streaming message or reasoning text. For a tool call with a terminal as its first content block, append to that terminal's output. Adjacent chunks of the same item may arrive together. The final `item_updated` replaces the item, including its complete output.
 - A `request` with `blocking: false` is a question the agent asked without waiting. The thread is `awaiting_input` while the turn runs and settles normally when it ends, and the question stays answerable. Until it is settled the summary has `openQuestion: true`, also while the thread is idle, and `threads.active` lists the thread. `threads.respond` sends the answer as a user message: the answer alone for one question, each question followed by its answer for several. Any other message the user sends settles the questions still open, and `cancelled` closes one without sending anything.
 - Items are ordered by `ordinal`. An `item_updated` for an unknown id is treated as `item_added`.
 - A `request` item with `resolution: null` is pending; the thread status is `awaiting_input` while any is pending.

@@ -4,13 +4,13 @@
 
 **Vedex is my personal Windows fork of [Verre](https://github.com/EveningStudy/verre).** I built it as a lightweight alternative to Codex Desktop so I could switch between Codex and DeepSeek Harness (DSH) in the same project. Thanks to EveningStudy and the Verre contributors for the original app.
 
-**0.8.1 R30** tracks selected changes from [Verre v0.8.1](https://github.com/EveningStudy/verre/tree/v0.8.1). The `R30` suffix is my revision number. I maintain Vedex independently. R30 brings over image uploads and draft recovery, context usage, stale model removal, asynchronous questions and marking threads unread. Vedex keeps its question dialog.
+**0.8.1 R31** tracks selected changes from [Verre v0.8.1](https://github.com/EveningStudy/verre/tree/v0.8.1). The `R31` suffix is my revision number. I maintain Vedex independently. R30 brings over image uploads and draft recovery, context usage, stale model removal, asynchronous questions and marking threads unread. Vedex keeps its question dialog.
 
 ## Choosing between Vedex and Verre
 
 Choose Vedex for local Windows work with Codex and DSH, fixed project order, cache statistics and scheduled follow-ups. Choose [Verre](https://github.com/EveningStudy/verre/releases) for remote approvals from a phone, voice input or custom agents.
 
-| Workflow | Verre 0.8.1 | Vedex 0.8.1 R30 |
+| Workflow | Verre 0.8.1 | Vedex 0.8.1 R31 |
 | --- | --- | --- |
 | Agents and languages | 24 built-in agents, custom ACP commands and 8 UI languages | Codex, DSH, OpenCode and Pi only. English and Simplified Chinese. |
 | Projects and archives | Sidebar groups for in-progress and archived threads. Inactive projects move to Older projects. | All projects stay listed, with optional manual ordering. No in-progress group. Archives move to Settings. |
@@ -72,6 +72,8 @@ Open **Scheduled tasks → New task**. Enter a prompt and choose once, daily, we
 
 ### Long sessions and Windows integration
 
+- R31 limits the number of decorative timeline marks while keeping every turn accessible. It delivers the first message chunk immediately, batches adjacent text from the same item and streams terminal output incrementally. Concurrent recovery requests for one conversation share a snapshot.
+- Codex reads independent project settings concurrently. The selected model, reasoning effort, approvals and context stay unchanged.
 - Listing agents or browsing history leaves unused agents stopped. Selecting DSH starts the ACP handshake while you type. Separate conversations across projects can share the initialized process until idle release or manual disconnect.
 - Vedex batches consecutive text fragments and progress updates from the same MCP call. Renames and archives appear immediately and revert if saving fails. Loaded messages stay visible during reconnection.
 - History indexing reuses previously identified Codex rollout segments. Background scans reuse database results while the database and its WAL file remain unchanged.

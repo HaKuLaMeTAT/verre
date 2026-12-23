@@ -23,6 +23,7 @@ import {
   UnplugIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { ContentBlock, ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
 import { basename, tildePath } from "~/lib/format";
@@ -58,7 +59,14 @@ const MAX_AUTO_RETRIES = 2;
 
 export function ThreadView({ threadId }: { threadId: string }) {
   const t = useT();
-  const thread = useStore((s) => s.open[threadId]);
+  // Streaming text belongs to the timeline. Keep the header and editor subscribed
+  // only to their controls, even when the transcript receives many deltas.
+  const thread = useStore(useShallow((s) => {
+    const live = s.open[threadId];
+    if (!live) return undefined;
+    const { summary, commands, options, usage, queue } = live;
+    return { summary, commands, options, usage, queue, hasItems: live.items.length > 0 };
+  }));
   const summary = useDisplayedThread(threadId);
   const [failure, setFailure] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
@@ -174,7 +182,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
             <div className="shrink-0 px-(--workspace-gutter) pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
               {thread ? (
                 <>
-                  <DockedRequests thread={thread} />
+                  <DockedRequests threadId={threadId} />
                   <ThreadComposer thread={thread} />
                 </>
               ) : null}
@@ -189,9 +197,8 @@ export function ThreadView({ threadId }: { threadId: string }) {
 
 /** Questions and approvals the agent is waiting on sit above the composer, outside the scroller,
  * so reading back through the thread never hides them. */
-function DockedRequests({ thread }: { thread: OpenThread }) {
-  const pending = useMemo(() => thread.items.filter(isPendingRequest), [thread.items]);
-  const threadId = thread.summary.id;
+function DockedRequests({ threadId }: { threadId: string }) {
+  const pending = useStore(useShallow((s) => s.open[threadId]?.items.filter(isPendingRequest) ?? []));
   const firstQuestion = pending.find((item) => item.body.type === "questions" && item.body.questions.length > 0 && item.title !== "MCP server request");
 
   if (pending.length === 0) return null;
@@ -360,7 +367,9 @@ function OpenMenu({ cwd }: { cwd: string }) {
   );
 }
 
-function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; threadId: string }) {
+type ThreadControls = Pick<OpenThread, "summary" | "commands" | "options" | "usage" | "queue"> & { hasItems: boolean };
+
+function ThreadHeader({ thread, threadId }: { thread: ThreadControls | undefined; threadId: string }) {
   const t = useT();
   const rawLogShortcut = formatShortcut(useBinding("rawLog"));
   const summary = useDisplayedThread(threadId)!;
@@ -512,7 +521,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
               </MenuItem>
             ) : null}
             <MenuSeparator />
-            {thread && thread.items.length > 0 ? (
+            {thread?.hasItems ? (
               <>
                 <ThreadCopyMarkdownMenuItem thread={summary} />
                 <MenuItem
@@ -561,7 +570,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
   );
 }
 
-function ThreadComposer({ thread }: { thread: OpenThread }) {
+function ThreadComposer({ thread }: { thread: ThreadControls }) {
   const t = useT();
   const summary = useDisplayedThread(thread.summary.id) ?? thread.summary;
   const agent = useStore((s) => s.agents.find((a) => a.id === summary.agentId));
