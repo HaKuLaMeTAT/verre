@@ -479,6 +479,7 @@ function mainThread(): MockThread {
       ],
     })
     .request({
+      blocking: true,
       requestId: "req-1",
       callId: "call_m_5",
       title: "Run pnpm --dir apps/web typecheck?",
@@ -565,6 +566,7 @@ function mainThread(): MockThread {
     summary: {
       id: "codex:019a7f3e-raw-log",
       agentId: "codex",
+      openQuestion: false,
       nativeId: "019a7f3e-raw-log",
       title: "Add raw log panel to the thread view",
       preview: "All 23 verre-core tests pass",
@@ -708,6 +710,7 @@ function childThreads(): { parent: MockThread; child: MockThread } {
     summary: {
       id: "claude:6c1d2e4f-acp-review",
       agentId: "claude",
+      openQuestion: false,
       nativeId: "6c1d2e4f-acp-review",
       title: "Review the ACP adapter for injection",
       preview: "Both reviews agree",
@@ -744,6 +747,7 @@ function childThreads(): { parent: MockThread; child: MockThread } {
     summary: {
       id: childId,
       agentId: "codex",
+      openQuestion: false,
       nativeId: "019a7c21-exec-review",
       title: "Review crates/verre-core/src/adapters/acp.rs for prompt injection",
       preview: "No injection found",
@@ -786,6 +790,7 @@ function pendingThread(): MockThread {
       input: { command: "Remove-Item -Recurse -Force target, apps/desktop/src-tauri/target" },
     })
     .request({
+      blocking: true,
       requestId: "req-devin-1",
       callId: "devin-call-7",
       title: "Allow Devin to run a command?",
@@ -804,6 +809,7 @@ function pendingThread(): MockThread {
     summary: {
       id: "devin:lovely-quartz-4821",
       agentId: "devin",
+      openQuestion: false,
       nativeId: "lovely-quartz-4821",
       title: "Clean target folders and rebuild release",
       preview: "Allow Devin to run a command?",
@@ -837,6 +843,7 @@ function questionThread(): MockThread {
   b.user("Set up rate limiting for the public endpoints.")
     .reasoning("There are two reasonable designs. Ask which one the user wants before writing code.")
     .request({
+      blocking: true,
       requestId: "req-q-1",
       callId: null,
       title: "A few questions before I start",
@@ -877,6 +884,7 @@ function questionThread(): MockThread {
     summary: {
       id: "claude:9a8b7c6d-rate-limit",
       agentId: "claude",
+      openQuestion: false,
       nativeId: "9a8b7c6d-rate-limit",
       title: "Rate limiting for public endpoints",
       preview: "A few questions before I start",
@@ -928,6 +936,7 @@ function toolHeavyThread(): MockThread {
     summary: {
       id: "devin:tool-heavy-render",
       agentId: "devin",
+      openQuestion: false,
       nativeId: "tool-heavy-render",
       title: "Re-record the promo video",
       preview: "All shots match",
@@ -1016,6 +1025,7 @@ function longThread(): MockThread {
     summary: {
       id: "codex:0199e0aa-index-hardening",
       agentId: "codex",
+      openQuestion: false,
       nativeId: "0199e0aa-index-hardening",
       title: "Harden index rebuild error handling",
       preview: "Tests pass.",
@@ -1089,6 +1099,7 @@ export function buildThreads(): MockThread[] {
       {
         id: "codex:019a-quick-regex",
         agentId: "codex",
+        openQuestion: false,
         nativeId: "019a-quick-regex",
         title: "Regex for ISO dates",
         preview: "Use a lookahead",
@@ -1106,6 +1117,7 @@ export function buildThreads(): MockThread[] {
       {
         id: "antigravity:conv-3f9e-landing",
         agentId: "antigravity",
+        openQuestion: false,
         nativeId: "conv-3f9e-landing",
         title: "Landing page hero copy",
         preview: "Here are three options",
@@ -1123,6 +1135,7 @@ export function buildThreads(): MockThread[] {
       {
         id: "antigravity:sess-a17c",
         agentId: "antigravity",
+        openQuestion: false,
         nativeId: "sess-a17c",
         title: "Explain the markdown pipeline",
         preview: "The site renders markdown in two passes",
@@ -1140,6 +1153,7 @@ export function buildThreads(): MockThread[] {
       {
         id: "claude:2b3c4d5e-pagination",
         agentId: "claude",
+        openQuestion: false,
         nativeId: "2b3c4d5e-pagination",
         title: "Cursor pagination for /search",
         preview: "Switched to keyset pagination",
@@ -1157,6 +1171,7 @@ export function buildThreads(): MockThread[] {
       {
         id: "codex:0199f1-migrations",
         agentId: "codex",
+        openQuestion: false,
         nativeId: "0199f1-migrations",
         title: "Squash old migrations",
         preview: "Squashed 41 migrations into one baseline",
@@ -1174,6 +1189,7 @@ export function buildThreads(): MockThread[] {
       {
         id: "devin:brisk-otter-1180",
         agentId: "devin",
+        openQuestion: false,
         nativeId: "brisk-otter-1180",
         title: "Tauri window state on Windows",
         preview: "The window position is restored",
@@ -1191,6 +1207,7 @@ export function buildThreads(): MockThread[] {
       {
         id: "codex:0199c2-ci",
         agentId: "codex",
+        openQuestion: false,
         nativeId: "0199c2-ci",
         title: "Nightly CI for Windows",
         preview: "Added a windows-latest job",
@@ -1209,6 +1226,7 @@ export function buildThreads(): MockThread[] {
       {
         id: "codex:subAgent04d7-index-sweep",
         agentId: "codex",
+        openQuestion: false,
         nativeId: "subAgent04d7-index-sweep",
         title: "subAgent · index sweep",
         preview: "Removed 0 stale entries",
@@ -1227,6 +1245,7 @@ export function buildThreads(): MockThread[] {
       {
         id: "claude:scratch-9e2f",
         agentId: "claude",
+        openQuestion: false,
         nativeId: "scratch-9e2f",
         title: "Scratch: reconnecting ws client",
         preview: "Backoff and replay work",
@@ -1244,6 +1263,7 @@ export function buildThreads(): MockThread[] {
       {
         id: "claude:old-archived",
         agentId: "claude",
+        openQuestion: false,
         nativeId: "old-archived",
         title: "Old spike: Electron shell",
         preview: "Dropped in favour of Tauri",

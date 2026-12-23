@@ -1,3 +1,4 @@
+import { resolve } from "./attachments";
 import type {
   AgentInfo,
   ContentBlock,
@@ -342,6 +343,7 @@ export class MockTransport implements Transport {
           { id: "reject", label: "Reject", kind: "reject_once" },
         ],
       },
+      blocking: true,
       resolution: null,
     } satisfies ItemOf<"request">);
     this.updateSummary(thread, { status: "awaiting_input" });
@@ -400,6 +402,7 @@ export class MockTransport implements Transport {
       { kind: "index" as const, bytes: 201_000_000 },
       { kind: "browser" as const, bytes: 126_000_000 },
       { kind: "diagnostics" as const, bytes: this.diagnosticsCleared ? 270_000 : 31_400_000 },
+      { kind: "attachments" as const, bytes: 6_300_000 },
       { kind: "other" as const, bytes: 1_100_000 },
     ];
     return {
@@ -458,6 +461,7 @@ export class MockTransport implements Transport {
         origin: "verre",
         status: "running",
         unseenFailureId: null,
+        openQuestion: false,
         live: true,
         resumable: true,
         parent: null,
@@ -510,7 +514,7 @@ export class MockTransport implements Transport {
     }
     this.addItem(thread, { ...this.base(thread, turnId), type: "agent_message", text: reply, streaming: false });
     this.addItem(thread, { ...this.base(thread, turnId), type: "turn_end", stopReason: "end_turn", usage: null, durationMs: 4200 });
-    this.updateSummary(thread, { status: "idle" });
+    this.updateSummary(thread, { status: "idle", openQuestion: false });
     this.emit({ event: "thread.completed", data: { thread: thread.summary } });
     return {};
   }
@@ -662,7 +666,7 @@ export class MockTransport implements Transport {
     "threads.active": () => ({
       threads: [...this.threads.values()].map((thread) => thread.summary).filter((thread) =>
         !thread.parent && (thread.status === "running" || thread.status === "awaiting_input" ||
-          (thread.status === "error" && !!thread.unseenFailureId))),
+          (thread.status === "error" && !!thread.unseenFailureId) || thread.openQuestion)),
       nextCursor: null,
     }),
     "threads.list": (params) => {
@@ -729,12 +733,13 @@ export class MockTransport implements Transport {
       }
       return { turns };
     },
-    "threads.start": (params) => this.startThread(params),
-    "threads.send": (params) => {
+    "threads.start": async (params) => this.startThread({ ...params, content: await resolve(params.content) }),
+    "threads.send": async (params) => {
+      const content = await resolve(params.content);
       const thread = this.thread(params.threadId);
       if (!thread.summary.resumable) throw new RpcFailure("not_resumable", "This session is read-only history");
       if (this.runs.has(params.threadId)) throw new RpcFailure("busy", "A turn is already running");
-      setTimeout(() => void this.runTurn(thread, params.content), 10);
+      setTimeout(() => void this.runTurn(thread, content), 10);
       return {};
     },
     "threads.cancelQueued": () => ({ cancelled: null }),

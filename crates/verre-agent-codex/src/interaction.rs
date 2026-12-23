@@ -27,7 +27,6 @@ enum Response {
         cancel: Value,
     },
     Questions(Vec<Question>),
-    AsyncQuestions,
     Form(Value),
 }
 
@@ -243,61 +242,13 @@ impl Pending {
                     title: title.into(),
                     detail,
                     body,
+                    blocking: true,
                     resolution: None,
                 }),
             },
             response,
             responding: false,
         })
-    }
-
-    // Async questions arrive as an agentMessage, not a JSON-RPC server request.
-    pub(crate) fn async_questions(raw: &Value, turn: &str) -> Option<Self> {
-        if raw["type"] != "agentMessage" || raw["delivery"] != "async" {
-            return None;
-        }
-        let id = string(raw, "id")?;
-        let questions = raw["questions"].as_array()?.iter().enumerate()
-            .map(|(index, value)| {
-                let choices = array(&value["options"]).iter()
-                    .map(|v| Some(QuestionChoice { label: v.as_str()?.to_owned(), description: None }))
-                    .collect::<Option<Vec<_>>>()?;
-                Some(Question {
-                    id: json!(["request_user_input_async", id, index]).to_string(),
-                    header: None,
-                    text: string(value, "title")?,
-                    choices,
-                    multi_select: false,
-                    allow_free_text: true,
-                    required: true,
-                })
-            })
-            .collect::<Option<Vec<_>>>()?;
-        if questions.is_empty() {
-            return None;
-        }
-        Some(Self {
-            id: Id::String(id.clone()),
-            item: ItemDraft {
-                id: id.clone(),
-                ts: raw["startedAtMs"].as_i64(),
-                turn_id: Some(turn.to_owned()),
-                kind: ItemKind::Request(InteractionRequest {
-                    request_id: format!("async:{id}"),
-                    call_id: None,
-                    title: "Codex has a question".into(),
-                    detail: None,
-                    body: RequestBody::Questions { questions },
-                    resolution: None,
-                }),
-            },
-            response: Response::AsyncQuestions,
-            responding: false,
-        })
-    }
-
-    pub(crate) fn is_async(&self) -> bool {
-        matches!(self.response, Response::AsyncQuestions)
     }
 
     pub(crate) fn payload(&self, resolution: &RequestResolution) -> Result<Value> {
@@ -309,31 +260,6 @@ impl Pending {
                     .ok_or_else(|| bad_request("Unknown Codex request option"))
             }
             (Response::Select { cancel, .. }, RequestResolution::Cancelled) => Ok(cancel.clone()),
-            (Response::AsyncQuestions, RequestResolution::Cancelled) => Ok(Value::Null),
-            (Response::AsyncQuestions, RequestResolution::Answered { answers }) => {
-                let ItemKind::Request(InteractionRequest {
-                    body: RequestBody::Questions { questions }, ..
-                }) = &self.item.kind else {
-                    return Err(bad_request("Invalid Codex questions"));
-                };
-                // 与 Desktop 一致，答案按原始调用 ID 和题目下标关联，只发送用户实际提交的内容。
-                let mut replies = Vec::new();
-                for q in questions {
-                    let Some([answer]) = answers.get(&q.id).map(Vec::as_slice) else {
-                        return Err(bad_request("Missing Codex answer"));
-                    };
-                    if answer.trim().is_empty() || answers.len() != questions.len() {
-                        return Err(bad_request("Invalid Codex answer"));
-                    }
-                    replies.push(json!({"questionItemId":q.id, "question":q.text, "answer":answer}));
-                }
-                let body = serde_json::to_string(&replies).map_err(|e| bad_request(e.to_string()))?;
-                Ok(json!([{"type":"text","text":format!(
-                    "<send_user_message_question_reply>
-{body}
-</send_user_message_question_reply>"
-                ), "text_elements":[]}]))
-            }
             (Response::Questions(questions), RequestResolution::Answered { answers }) => {
                 let mut result = Map::new();
                 for (id, answers) in answers {
@@ -380,6 +306,58 @@ impl Pending {
         }
         self.item
     }
+}
+
+/// The questions Codex attached to a message with `request_user_input_async`. It keeps working and
+/// takes the answer as the next user message.
+pub(crate) fn async_questions(message: &Value, turn: Option<&str>) -> Option<ItemDraft> {
+    if message["type"] != "agentMessage" {
+        return None;
+    }
+    let questions: Vec<_> = array(&message["questions"])
+        .iter()
+        .enumerate()
+        .filter_map(|(index, raw)| {
+            Some(Question {
+                id: if message["delivery"] == "async" {
+                    json!(["request_user_input_async", message["id"].as_str()?, index]).to_string()
+                } else {
+                    index.to_string()
+                },
+                header: None,
+                text: string(raw, "title")?,
+                choices: array(&raw["options"])
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|label| QuestionChoice {
+                        label: label.into(),
+                        description: None,
+                    })
+                    .collect(),
+                multi_select: false,
+                allow_free_text: true,
+                required: true,
+            })
+        })
+        .collect();
+    if questions.is_empty() {
+        return None;
+    }
+    let id = format!("{}:questions", message["id"].as_str()?);
+    Some(ItemDraft {
+        id: id.clone(),
+        ts: None,
+        turn_id: turn.map(str::to_owned),
+        kind: ItemKind::Request(InteractionRequest {
+            request_id: id,
+            call_id: None,
+            title: "Codex has a question".into(),
+            detail: None,
+            body: RequestBody::Questions { questions },
+            blocking: false,
+            resolution: None,
+        }),
+    })
 }
 
 fn approvals(decisions: Vec<Value>) -> (RequestBody, Response) {

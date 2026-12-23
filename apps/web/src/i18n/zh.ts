@@ -1,6 +1,15 @@
 import type { MessageKey } from "./en";
 
 export const zh: Record<MessageKey, string> = {
+  "composer.imageTooLarge": "单张图片最大 20 MB，一条消息里的图片合计最大 24 MB。",
+  "composer.imageType": "只能添加 PNG、JPEG、GIF 和 WebP 图片。",
+  "storage.attachments": "草稿图片",
+  "storage.attachmentsHint": "发送后即删除，未发送的保留 14 天，总计最多 256 MB。",
+  "composer.imageUpload": "图片上传失败。请检查连接后再发送一次。",
+  "composer.modelWithdrawn": "{agent} 已不再提供上次使用的模型。请换一个模型，或使用默认模型。",
+  "request.agentQuestion": "{agent} 有问题想问你",
+  "thread.markUnread": "标为未读",
+  "thread.markRead": "标为已读",
   "app.name": "Vedex",
   "schedule.title": "定时任务",
   "schedule.hint": "Vedex 运行时执行，支持最小化到托盘。错过的任务不补跑。",
@@ -466,7 +475,7 @@ export const zh: Record<MessageKey, string> = {
   "sidebar.scopeAllFull": "全部会话",
   "sidebar.scopeVerreFull": "仅 Vedex",
   "sidebar.filterScope": "范围",
-  "sidebar.unread": "你离开时已完成",
+  "sidebar.unread": "未读",
   "thread.pin": "置顶对话",
   "thread.unpin": "取消置顶",
   "thread.pinned": "已置顶",

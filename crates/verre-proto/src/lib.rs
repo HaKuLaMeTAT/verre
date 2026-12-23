@@ -359,6 +359,10 @@ pub struct ThreadSummary {
     pub internal: bool,
     #[serde(default)]
     pub unseen_failure_id: Option<String>,
+    /// A question the agent asked without waiting is still unanswered. It outlives its turn, so
+    /// an idle thread can have one.
+    #[serde(default)]
+    pub open_question: bool,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -378,7 +382,8 @@ pub enum ContentBlock {
     },
     Image {
         mime_type: String,
-        /// Base64 payload. Either `data` or `uri` is set.
+        /// Base64 payload. Either `data` or `uri` is set. A client sends an image it added with
+        /// `POST /api/attachments` as the `uri` `verre-attachment:<id>`.
         data: Option<String>,
         uri: Option<String>,
     },
@@ -569,7 +574,7 @@ pub enum RequestResolution {
     Cancelled,
 }
 
-/// Something the agent is waiting on the user for. Stays in the timeline after it is resolved.
+/// Something the agent asks of the user. Stays in the timeline after it is resolved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -580,6 +585,10 @@ pub struct InteractionRequest {
     pub title: String,
     pub detail: Option<String>,
     pub body: RequestBody,
+    /// Whether the agent waits for the answer. When false it keeps working, the answer goes out
+    /// as a user message, and the request can still be answered after the turn ends.
+    #[serde(default = "default_true")]
+    pub blocking: bool,
     pub resolution: Option<RequestResolution>,
 }
 

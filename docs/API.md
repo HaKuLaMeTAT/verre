@@ -25,6 +25,8 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 
 `app.hello` includes `builtinAgentIds`, the built-in IDs for the local host (codex, deepseek, opencode, pi). It carries `indexError` when the search index on disk could not open and the core runs on one in memory; clients say so, since search and the session list are then rebuilt on every launch.
 
+- `POST /api/attachments` with `Authorization: Bearer <session>` and an image as the body -> `Attachment`. PNG, JPEG, GIF and WebP up to 20 MiB, recognised by content (`413` too large, `415` anything else). The desktop client may pass `?path=<absolute path>` instead of a body, and the core copies the file. `GET` and `DELETE /api/attachments/<id>` read an image back and drop it. Only the device that added an image can use it.
+
 ## Methods
 
 | Method | Params | Result | Notes |
@@ -85,7 +87,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `settings.update` | `SettingsUpdateParams` | `Settings` | Update local settings. Retired settings are ignored. |
 | `prefs.get` | `Empty` | `Prefs` | UI preferences of the calling device, stored by the core so they survive a WebView without persistent storage. |
 | `prefs.set` | `Prefs` | `Empty` | |
-| `storage.status` | `Empty` | `StorageStatus` | The folders Verre writes to and the size of the files in each, without following links. `dataParts` splits the data folder into the search index, diagnostics (wire logs and `core.log`), the desktop window's browser data and the rest. |
+| `storage.status` | `Empty` | `StorageStatus` | The folders Verre writes to and the size of the files in each, without following links. `dataParts` splits the data folder into the search index, diagnostics (wire logs and `core.log`), images attached to unsent drafts, the desktop window's browser data and the rest. |
 | `storage.clearDiagnostics` | `Empty` | `StorageStatus` | Desktop client only. Removes wire logs and both application log files. |
 | `storage.set` | `StorageSetParams` | `StorageStatus` | Set the folder for new quick chats (`quick_chats`). Choose an empty, new or previously used folder. Existing conversations stay in place. |
 
@@ -117,6 +119,7 @@ Listings and searches use the local index immediately. During a rebuild its init
 
 - After `threads.open`, apply only events with `seq` greater than the returned `seq`. On a gap or a reconnect, open the thread again and replace the local copy.
 - `text_delta` appends to the `text` of an `agent_message` or `reasoning` item whose `streaming` is true; the final text arrives with `item_updated` and `streaming: false`.
+- A `request` with `blocking: false` is a question the agent asked without waiting. The thread is `awaiting_input` while the turn runs and settles normally when it ends, and the question stays answerable. Until it is settled the summary has `openQuestion: true`, also while the thread is idle, and `threads.active` lists the thread. `threads.respond` sends the answer as a user message: the answer alone for one question, each question followed by its answer for several. Any other message the user sends settles the questions still open, and `cancelled` closes one without sending anything.
 - Items are ordered by `ordinal`. An `item_updated` for an unknown id is treated as `item_added`.
 - A `request` item with `resolution: null` is pending; the thread status is `awaiting_input` while any is pending.
 - A thread whose `cwd` is one of `AppInfo.quickChatDirs` or inside one is a Verre quick chat. After `storage.set` or `storage.updated`, the list is `quickChats.path` followed by the `earlierQuickChats` paths of the status.

@@ -76,7 +76,12 @@ struct Timeline {
     last_access: Instant,
     raw_saved_at: Option<Instant>,
     status: ThreadStatus,
+    /// Requests the agent waits on.
     pending: HashMap<String, usize>,
+    /// Open questions the agent does not wait on. They outlive their turn and session.
+    questions: HashMap<String, usize>,
+    /// Answers to `questions` on their way to the agent, whose user messages settle nothing else.
+    sent_answers: Vec<Vec<ContentBlock>>,
     queue: VecDeque<QueuedMessage>,
     queue_seq: u64,
     accepted_sends: VecDeque<(String, String)>,
@@ -148,7 +153,7 @@ impl Sessions {
             .filter(|(_, thread)| Arc::strong_count(thread) == 1)
             .filter_map(|(id, thread)| {
                 let state = thread.state.lock().unwrap();
-                (state.session.is_none()
+                (state.session.is_none() && state.questions.is_empty()
                     && !state.index_dirty
                     && !state.active()
                     && state.queue.is_empty())
@@ -176,6 +181,20 @@ impl Sessions {
         }
         while tasks.join_next().await.is_some() {}
         Self::trim(&mut self.0.lock().unwrap());
+    }
+
+    /// Threads with a question the user has not answered.
+    pub(crate) fn asking(&self) -> Vec<String> {
+        self.snapshot()
+            .into_iter()
+            .filter_map(|thread| {
+                let state = thread.state.lock().unwrap();
+                state
+                    .summary
+                    .open_question
+                    .then(|| state.summary.id.clone())
+            })
+            .collect()
     }
 
     pub(crate) fn snapshot(&self) -> Vec<Arc<Thread>> {
@@ -449,8 +468,8 @@ impl Core {
         } else {
             crate::files::directory(Path::new(&params.cwd))?
         };
-        let (sink, events) = mpsc::unbounded_channel();
-        let session = self
+        let (sink, mut events) = mpsc::unbounded_channel();
+        let started = self
             .user_agent_call_on(&registry, &params.agent_id, || {
                 agent.start(
                     StartRequest {
@@ -461,8 +480,28 @@ impl Core {
                     sink.clone(),
                 )
             })
-            .await?;
+            .await;
         drop(sink);
+        let session = match started {
+            Ok(session) => session,
+            Err(error) => {
+                let mut offered = None;
+                while let Ok(event) = events.try_recv() {
+                    if let SessionEvent::Options(options) = event {
+                        offered = Some(options);
+                    }
+                }
+                if let Some(options) = offered.filter(|options| {
+                    params
+                        .options
+                        .iter()
+                        .any(|(id, value)| !offers_choice(options, id, value))
+                }) {
+                    self.remember_refusal(&params.agent_id, &cwd, options).await;
+                }
+                return Err(error);
+            }
+        };
         if session.native_id().is_empty() {
             session.detach().await;
             return Err(internal("Agent returned an empty native session id"));
@@ -782,6 +821,7 @@ impl Thread {
     pub(crate) fn live_overlay_into(&self, summary: &mut ThreadSummary) {
         let state = self.state.lock().unwrap();
         let live = &state.summary;
+        summary.open_question = live.open_question;
         if state.session.is_some() || live.status != ThreadStatus::Idle {
             summary.live = live.live;
             summary.status = live.status;
@@ -1138,6 +1178,11 @@ impl Thread {
             }
             SessionEvent::Item(draft) => {
                 state.session_items = true;
+                if let ItemKind::UserMessage { content } = &draft.kind {
+                    if !state.by_id.contains_key(&draft.id) {
+                        state.settle_questions(&core, content);
+                    }
+                }
                 state.index_dirty |= matches!(
                     draft.kind,
                     ItemKind::UserMessage { .. }
@@ -1206,7 +1251,7 @@ impl Thread {
                         usage.rate_limits.clone(),
                     );
                 }
-                state.usage = usage;
+                state.report_usage(usage);
                 None
             }
             SessionEvent::AuthRequired => None,
@@ -1460,7 +1505,7 @@ impl Thread {
             {
                 return Err(crate::bad_request("Target conversation is unavailable or has changed"));
             }
-            Ok(!state.active() && state.queue.is_empty() && state.side_questions == 0)
+            Ok(!state.active() && state.questions.is_empty() && state.queue.is_empty() && state.side_questions == 0)
         };
         if !ready()? {
             return Ok(false);
@@ -1837,6 +1882,13 @@ impl Thread {
     }
 
     pub(crate) async fn respond(self: &Arc<Self>, params: ThreadRespondParams) -> Result<()> {
+        if let Some(index) = self.take_question(&params.request_id) {
+            let thread = self.clone();
+            // A client that disconnects meanwhile must not leave the question claimed.
+            return tokio::spawn(async move { thread.answer_question(index, params).await })
+                .await
+                .map_err(internal)?;
+        }
         let _operation = self.operations.lock().await;
         let (session, generation) = {
             let state = self.state.lock().unwrap();
@@ -1870,6 +1922,71 @@ impl Thread {
             tokio::spawn(async move { thread.send_queued().await });
         }
         Ok(())
+    }
+
+    /// Claims an open question, so nothing else settles it while its answer is on its way.
+    fn take_question(&self, id: &str) -> Option<usize> {
+        self.state.lock().unwrap().questions.remove(id)
+    }
+
+    /// Sends the answer to a question the agent did not wait on as the user's next message.
+    async fn answer_question(
+        self: &Arc<Self>,
+        index: usize,
+        params: ThreadRespondParams,
+    ) -> Result<()> {
+        let core = self.core();
+        let ThreadRespondParams {
+            thread_id,
+            request_id,
+            resolution,
+        } = params;
+        let content = {
+            let mut state = self.state.lock().unwrap();
+            let content = match (&state.items[index].kind, &resolution) {
+                (_, RequestResolution::Cancelled) => Ok(None),
+                (
+                    ItemKind::Request(InteractionRequest {
+                        body: RequestBody::Questions { questions },
+                        ..
+                    }),
+                    RequestResolution::Answered { answers },
+                ) => answer_text(questions, answers)
+                    .map(|text| Some(vec![ContentBlock::Text { text }])),
+                _ => Err(bad_request("Resolution does not match the question")),
+            };
+            if let Ok(Some(content)) = &content {
+                state.sent_answers.push(content.clone());
+            }
+            content
+        };
+        let sent = match content {
+            Ok(Some(content)) => {
+                let sent = self.send(content.clone(), None).await;
+                if sent.is_err() {
+                    let mut state = self.state.lock().unwrap();
+                    state.sent_answers.retain(|answer| *answer != content);
+                }
+                sent.map(|_| core.wake_archived_thread(&thread_id))
+            }
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        };
+        let mut state = self.state.lock().unwrap();
+        // The timeline may have been rebuilt from history without the question meanwhile.
+        if state.items.get(index).is_some_and(|item| {
+            matches!(&item.kind, ItemKind::Request(request) if request.request_id == request_id)
+        }) {
+            state.questions.insert(request_id.clone(), index);
+        }
+        if sent.is_ok() {
+            if let Some(event) = state.resolve(&request_id, resolution) {
+                state.emit(&core, event);
+            }
+        }
+        state.update_status();
+        state.changed_without_bump(&core);
+        sent
     }
 
     pub(crate) fn set_native_title(&self, title: String) {
@@ -2328,6 +2445,8 @@ impl Timeline {
             last_access: Instant::now(),
             raw_saved_at: None,
             pending: HashMap::new(),
+            questions: HashMap::new(),
+            sent_answers: Vec::new(),
             queue: VecDeque::new(),
             queue_seq: 0,
             accepted_sends: VecDeque::new(),
@@ -2481,6 +2600,7 @@ impl Timeline {
         self.items.clear();
         self.by_id.clear();
         self.pending.clear();
+        self.questions.clear();
         self.native_children.clear();
         self.native_user_ids.clear();
         self.confirmed_turn_ends.clear();
@@ -2527,6 +2647,12 @@ impl Timeline {
         self.update_status();
         self.events.clear();
         self.seq += 1;
+    }
+
+    /// A report without token counts, such as a rate-limit refresh, leaves the known ones in place.
+    fn report_usage(&mut self, usage: ThreadUsage) {
+        self.usage.rate_limits.clone_from(&usage.rate_limits);
+        self.merge_history_usage(usage);
     }
 
     fn merge_history_usage(&mut self, usage: ThreadUsage) {
@@ -2879,10 +3005,15 @@ impl Timeline {
             }
         }
         if let ItemKind::Request(request) = &item.kind {
-            if request.resolution.is_none() {
-                self.pending.insert(request.request_id.clone(), index);
+            let open = if request.blocking {
+                &mut self.pending
             } else {
-                self.pending.remove(&request.request_id);
+                &mut self.questions
+            };
+            if request.resolution.is_none() {
+                open.insert(request.request_id.clone(), index);
+            } else {
+                open.remove(&request.request_id);
             }
         }
         if index == next {
@@ -2960,7 +3091,11 @@ impl Timeline {
     }
 
     fn resolve(&mut self, id: &str, resolution: RequestResolution) -> Option<ThreadEvent> {
-        let item = &mut self.items[self.pending.remove(id)?];
+        let index = self
+            .pending
+            .remove(id)
+            .or_else(|| self.questions.remove(id))?;
+        let item = &mut self.items[index];
         if let ItemKind::Request(request) = &mut item.kind {
             request.resolution = Some(resolution);
         }
@@ -2979,6 +3114,24 @@ impl Timeline {
             .collect();
         for request in requests {
             if let Some(event) = self.resolve(&request, RequestResolution::Cancelled) {
+                self.emit(core, event);
+            }
+        }
+    }
+
+    /// A message the user typed is the reply to every question still open, unless it carries the
+    /// answer to one of them.
+    fn settle_questions(&mut self, core: &Core, content: &[ContentBlock]) {
+        if let Some(index) = self.sent_answers.iter().position(|sent| sent == content) {
+            self.sent_answers.remove(index);
+            return;
+        }
+        let open: Vec<_> = self.questions.keys().cloned().collect();
+        for id in open {
+            let resolution = RequestResolution::Answered {
+                answers: BTreeMap::new(),
+            };
+            if let Some(event) = self.resolve(&id, resolution) {
                 self.emit(core, event);
             }
         }
@@ -3028,7 +3181,9 @@ impl Timeline {
         if self.status != ThreadStatus::Error {
             self.summary.unseen_failure_id = None;
         }
-        self.summary.status = if self.pending.is_empty() {
+        self.summary.open_question = !self.questions.is_empty();
+        let asking = self.status == ThreadStatus::Running && !self.questions.is_empty();
+        self.summary.status = if self.pending.is_empty() && !asking {
             self.status
         } else {
             ThreadStatus::AwaitingInput
@@ -3075,13 +3230,62 @@ impl Timeline {
     }
 }
 
+/// The message that answers `questions`: the answer alone for one question, and each question
+/// with its answer for several.
+fn answer_text(questions: &[Question], answers: &BTreeMap<String, Vec<String>>) -> Result<String> {
+    if answers
+        .keys()
+        .any(|id| !questions.iter().any(|question| question.id == *id))
+    {
+        return Err(bad_request("Unknown question id"));
+    }
+    // Preserve the native call and question index for Codex asynchronous replies.
+    if questions.first().is_some_and(|q| q.id.starts_with("[\"request_user_input_async\",")) {
+        let mut replies = Vec::new();
+        for q in questions {
+            let Some([answer]) = answers.get(&q.id).map(Vec::as_slice) else {
+                return Err(bad_request("Missing Codex answer"));
+            };
+            if answer.trim().is_empty() {
+                return Err(bad_request("Invalid Codex answer"));
+            }
+            replies.push(serde_json::json!({"questionItemId":q.id, "question":q.text, "answer":answer}));
+        }
+        let body = serde_json::to_string(&replies).map_err(|e| bad_request(e.to_string()))?;
+        return Ok(format!("<send_user_message_question_reply>\n{body}\n</send_user_message_question_reply>"));
+    }
+    let replies: Vec<_> = questions
+        .iter()
+        .filter_map(|question| {
+            let answer = answers.get(&question.id)?.join(", ");
+            let answer = answer.trim();
+            (!answer.is_empty()).then(|| match questions {
+                [_] => answer.to_owned(),
+                _ => format!("{}\n{answer}", question.text),
+            })
+        })
+        .collect();
+    if replies.is_empty() {
+        return Err(bad_request("Answer at least one question"));
+    }
+    Ok(replies.join("\n\n"))
+}
+
 /// Whether `options` are `before` with some options missing and none of their own, as an agent
-/// that lost its backend reports them. A catalog that changed brings options of its own, so it
-/// is remembered as reported.
+/// that lost its backend reports them. Such an agent has no models to offer: a list with models,
+/// or with options of its own, is what the account has now and is remembered as reported.
 pub(crate) fn offers_fewer(options: &[ConfigOption], before: &[ConfigOption]) -> bool {
     let has = |options: &[ConfigOption], id: &str| options.iter().any(|option| option.id == id);
-    before.iter().any(|old| !has(options, &old.id))
+    models(options).next().is_none()
+        && before.iter().any(|old| !has(options, &old.id))
         && options.iter().all(|option| has(before, &option.id))
+}
+
+pub(crate) fn models(options: &[ConfigOption]) -> impl Iterator<Item = &str> {
+    options
+        .iter()
+        .filter(|option| option.category == ConfigCategory::Model)
+        .flat_map(|option| option.choices.iter().map(|choice| choice.value.as_str()))
 }
 
 /// Whether `options` show `value` as the model; an agent that lost its backend offers no models.
@@ -3181,6 +3385,7 @@ fn new_summary(
         origin: None,
         status: ThreadStatus::Idle,
         unseen_failure_id: None,
+        open_question: false,
         live: false,
         resumable: true,
         parent: None,
@@ -3687,6 +3892,31 @@ mod tests {
     }
 
     #[test]
+    fn a_rate_limit_report_keeps_the_context_read_from_history() {
+        let mut state = Timeline::new(new_summary("codex", "t1", "t1".into(), None));
+        let context = |used| {
+            Some(TokenUsage {
+                context_used: Some(used),
+                context_window: Some(100),
+                ..TokenUsage::default()
+            })
+        };
+        state.merge_history_usage(ThreadUsage {
+            last_turn: context(50),
+            total: context(50),
+            ..ThreadUsage::default()
+        });
+        state.report_usage(ThreadUsage::default());
+        assert_eq!(state.usage.last_turn, context(50));
+        assert_eq!(state.usage.total, context(50));
+        state.report_usage(ThreadUsage {
+            last_turn: context(60),
+            ..ThreadUsage::default()
+        });
+        assert_eq!(state.usage.last_turn, context(60));
+    }
+
+    #[test]
     fn detach_rescan_preserves_live_turn_end_metadata_when_history_omits_it() {
         let mut state = Timeline::new(new_summary("claude", "c1", "c1".into(), None));
         let usage = TokenUsage {
@@ -3981,6 +4211,294 @@ mod tests {
             .collect()
     }
 
+    /// An agent that takes messages while it works, and echoes them like a live session.
+    #[derive(Default)]
+    struct Asker {
+        sent: Mutex<Vec<String>>,
+        refuse: std::sync::atomic::AtomicBool,
+        thread: Mutex<Option<(std::sync::Weak<Thread>, u64)>>,
+    }
+
+    #[verre_agent_api::async_trait]
+    impl Session for Asker {
+        fn native_id(&self) -> &str {
+            "c1"
+        }
+        async fn send(&self, content: Vec<ContentBlock>) -> Result<()> {
+            if self.refuse.load(Ordering::Relaxed) {
+                return Err(internal("refused"));
+            }
+            let [ContentBlock::Text { text }] = content.as_slice() else {
+                panic!("expected one text block");
+            };
+            let mut sent = self.sent.lock().unwrap();
+            sent.push(text.clone());
+            let (thread, generation) = self.thread.lock().unwrap().clone().unwrap();
+            thread.upgrade().unwrap().handle(
+                generation,
+                SessionEvent::Item(user(&format!("sent-{}", sent.len()), None, text)),
+            );
+            Ok(())
+        }
+        async fn interrupt(&self) -> Result<()> {
+            Ok(())
+        }
+        async fn set_option(&self, _: &str, _: &str) -> Result<Vec<ConfigOption>> {
+            unreachable!()
+        }
+        async fn respond(&self, _: &str, _: RequestResolution) -> Result<()> {
+            panic!("the agent does not wait for these answers")
+        }
+        async fn detach(&self) {}
+        fn wire_log(&self) -> Arc<verre_agent_api::WireLog> {
+            Arc::new(verre_agent_api::WireLog::new(1024))
+        }
+    }
+
+    #[verre_agent_api::async_trait]
+    impl verre_agent_api::Agent for Asker {
+        fn id(&self) -> &str {
+            "codex"
+        }
+        fn snapshot(&self) -> Option<AgentInfo> {
+            let mut info = crate::registry::disabled_info("codex");
+            info.installed = true;
+            info.capabilities.mid_turn_input = true;
+            Some(info)
+        }
+        async fn info(&self) -> AgentInfo {
+            self.snapshot().unwrap()
+        }
+        async fn authenticate(&self, _: &str) -> Result<AuthenticateResult> {
+            unreachable!()
+        }
+        async fn options(
+            &self,
+            _: Option<&Path>,
+            _: &BTreeMap<String, String>,
+        ) -> Result<verre_agent_api::AgentOptions> {
+            unreachable!()
+        }
+        async fn list(&self, _: Option<String>) -> Result<verre_agent_api::SessionPage> {
+            unreachable!()
+        }
+        async fn read(&self, _: &str, _: Option<&Path>) -> Result<Transcript> {
+            unreachable!()
+        }
+        async fn start(
+            &self,
+            _: StartRequest,
+            _: verre_agent_api::EventSink,
+        ) -> Result<Arc<dyn Session>> {
+            unreachable!()
+        }
+        async fn attach(
+            &self,
+            _: &str,
+            _: Option<&Path>,
+            _: verre_agent_api::EventSink,
+        ) -> Result<Arc<dyn Session>> {
+            unreachable!()
+        }
+        async fn shutdown(&self) {}
+    }
+
+    /// A running thread whose agent asked `ids` without waiting, each a request with two questions.
+    fn asking(ids: &[&str]) -> (tempfile::TempDir, Arc<Core>, Arc<Thread>, Arc<Asker>) {
+        let root = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let registry = crate::registry::Registry::new([
+            Arc::new(Asker::default()) as Arc<dyn verre_agent_api::Agent>
+        ])
+        .unwrap();
+        let core = Core::new(home, registry);
+        let session = Arc::new(Asker::default());
+        let mut state = Timeline::new(new_summary("codex", "c1", "c1".into(), None));
+        state.session = Some(session.clone());
+        state.summary.live = true;
+        let thread = Arc::new(Thread::new(&core, state));
+        *session.thread.lock().unwrap() = Some((Arc::downgrade(&thread), 0));
+        thread.handle(0, SessionEvent::Status(ThreadStatus::Running));
+        for id in ids {
+            let questions = ["Which branch?", "Push it?"]
+                .iter()
+                .enumerate()
+                .map(|(index, text)| Question {
+                    id: index.to_string(),
+                    header: None,
+                    text: (*text).into(),
+                    choices: Vec::new(),
+                    multi_select: false,
+                    allow_free_text: true,
+                    required: true,
+                })
+                .collect();
+            thread.handle(
+                0,
+                SessionEvent::Item(ItemDraft {
+                    id: (*id).into(),
+                    ts: None,
+                    turn_id: Some("t1".into()),
+                    kind: ItemKind::Request(InteractionRequest {
+                        request_id: (*id).into(),
+                        call_id: None,
+                        title: "Question".into(),
+                        detail: None,
+                        body: RequestBody::Questions { questions },
+                        blocking: false,
+                        resolution: None,
+                    }),
+                }),
+            );
+        }
+        (root, core, thread, session)
+    }
+
+    fn answered(answers: &[(&str, &str)]) -> RequestResolution {
+        RequestResolution::Answered {
+            answers: answers
+                .iter()
+                .map(|(id, answer)| ((*id).into(), vec![(*answer).into()]))
+                .collect(),
+        }
+    }
+
+    async fn reply(thread: &Arc<Thread>, id: &str, resolution: RequestResolution) -> Result<()> {
+        thread
+            .respond(ThreadRespondParams {
+                thread_id: "codex:c1".into(),
+                request_id: id.into(),
+                resolution,
+            })
+            .await
+    }
+
+    fn status(thread: &Thread) -> ThreadStatus {
+        thread.state.lock().unwrap().summary.status
+    }
+
+    fn resolution(thread: &Thread, id: &str) -> Option<RequestResolution> {
+        let state = thread.state.lock().unwrap();
+        match &state.items[state.by_id[id]].kind {
+            ItemKind::Request(request) => request.resolution.clone(),
+            _ => panic!("expected a request"),
+        }
+    }
+
+    #[tokio::test]
+    async fn answering_a_question_the_agent_does_not_wait_on_sends_a_message() {
+        let (_root, _core, thread, session) = asking(&["a", "b"]);
+        assert_eq!(status(&thread), ThreadStatus::AwaitingInput);
+        assert!(reply(&thread, "a", answered(&[("9", "main")]))
+            .await
+            .is_err());
+        assert!(reply(&thread, "a", answered(&[])).await.is_err());
+        assert_eq!(resolution(&thread, "a"), None);
+
+        let answer = answered(&[("0", "main"), ("1", "yes")]);
+        reply(&thread, "a", answer.clone()).await.unwrap();
+        assert_eq!(
+            *session.sent.lock().unwrap(),
+            ["Which branch?\nmain\n\nPush it?\nyes"]
+        );
+        assert_eq!(resolution(&thread, "a"), Some(answer));
+        assert_eq!(resolution(&thread, "b"), None, "the other stays open");
+        assert_eq!(status(&thread), ThreadStatus::AwaitingInput);
+        assert!(reply(&thread, "a", answered(&[("0", "dev")]))
+            .await
+            .is_err());
+
+        reply(&thread, "b", RequestResolution::Cancelled)
+            .await
+            .unwrap();
+        assert_eq!(session.sent.lock().unwrap().len(), 1);
+        assert_eq!(status(&thread), ThreadStatus::Running);
+    }
+
+    #[tokio::test]
+    async fn an_open_question_outlives_its_turn_without_keeping_the_thread_busy() {
+        let (_root, _core, thread, session) = asking(&["a"]);
+        confirm(&thread, 0, "t1", StopReason::EndTurn);
+        assert_eq!(status(&thread), ThreadStatus::Idle);
+        assert!(!thread.state.lock().unwrap().active());
+        assert_eq!(resolution(&thread, "a"), None);
+        assert!(thread.state.lock().unwrap().summary.open_question);
+        let mut listed = new_summary("codex", "c1", "c1".into(), None);
+        thread.live_overlay_into(&mut listed);
+        assert!(listed.open_question);
+
+        session.refuse.store(true, Ordering::Relaxed);
+        let answer = answered(&[("0", "main")]);
+        assert!(reply(&thread, "a", answer.clone()).await.is_err());
+        assert_eq!(
+            resolution(&thread, "a"),
+            None,
+            "a failed answer can be retried"
+        );
+        session.refuse.store(false, Ordering::Relaxed);
+        assert!(thread.state.lock().unwrap().summary.open_question);
+        reply(&thread, "a", answer.clone()).await.unwrap();
+        assert_eq!(resolution(&thread, "a"), Some(answer));
+        assert!(!thread.state.lock().unwrap().summary.open_question);
+    }
+
+    #[tokio::test]
+    async fn an_open_question_keeps_an_idle_thread_active_after_its_session_is_released() {
+        let (_root, core, thread, _session) = asking(&["a"]);
+        core.sessions.insert(thread.clone());
+        confirm(&thread, 0, "t1", StopReason::EndTurn);
+        thread.release(Release::Idle(Duration::ZERO)).await.unwrap();
+        assert!(!thread.state.lock().unwrap().summary.live);
+        let active = core.active_threads().unwrap().threads;
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].status, ThreadStatus::Idle);
+        assert!(active[0].open_question);
+
+        reply(&thread, "a", RequestResolution::Cancelled)
+            .await
+            .unwrap();
+        assert!(core.active_threads().unwrap().threads.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_typed_message_settles_open_questions() {
+        let (_root, _core, thread, session) = asking(&["a", "b"]);
+        let content = vec![ContentBlock::Text { text: "go".into() }];
+        thread.send(content, None).await.unwrap();
+        assert_eq!(*session.sent.lock().unwrap(), ["go"]);
+        for id in ["a", "b"] {
+            assert_eq!(resolution(&thread, id), Some(answered(&[])));
+        }
+        assert_eq!(status(&thread), ThreadStatus::Running);
+    }
+
+    #[test]
+    fn codex_async_reply_keeps_the_call_id_and_answer() {
+        let id = r#"["request_user_input_async","call-test",0]"#;
+        let question: Question = serde_json::from_value(serde_json::json!({
+            "id": id, "text": "Which branch?", "choices": [], "multiSelect": false,
+            "allowFreeText": true, "required": true
+        })).unwrap();
+        let answers = BTreeMap::from([(id.to_owned(), vec!["main".to_owned()])]);
+        let text = answer_text(&[question], &answers).unwrap();
+        let raw = text.strip_prefix("<send_user_message_question_reply>\n").unwrap()
+            .strip_suffix("\n</send_user_message_question_reply>").unwrap();
+        let reply: serde_json::Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(reply[0]["questionItemId"], id);
+        assert_eq!(reply[0]["answer"], "main");
+    }
+
+    #[test]
+    fn one_question_is_answered_without_repeating_it() {
+        let question: Question = serde_json::from_value(serde_json::json!({
+            "id": "0", "text": "Which branch?", "choices": [], "multiSelect": false,
+            "allowFreeText": true
+        }))
+        .unwrap();
+        let answers = BTreeMap::from([("0".to_owned(), vec![" main ".to_owned()])]);
+        assert_eq!(answer_text(&[question], &answers).unwrap(), "main");
+    }
+
     fn remembered(core: &Core) -> Vec<String> {
         let options = core.store.thread_options("antigravity:c1").unwrap();
         options
@@ -4082,9 +4600,16 @@ mod tests {
         assert_eq!(remembered(&core), all);
         thread.handle(
             generation,
-            SessionEvent::Options(options(&["model", "mode"], "pro")),
+            SessionEvent::Options(options(&["thought_level", "mode"], "")),
         );
         assert_eq!(remembered(&core), all);
+
+        // Models show that the agent has its backend, so the options missing next to them are gone.
+        thread.handle(
+            generation,
+            SessionEvent::Options(options(&["model", "mode"], "pro")),
+        );
+        assert_eq!(remembered(&core), ["model", "mode"]);
     }
 
     #[tokio::test]
@@ -4242,7 +4767,7 @@ mod tests {
             .set_thread_options("antigravity:c1", &options(&all, "pro"))
             .unwrap();
         let (thread, generation) = attached(&core);
-        let two = options(&["model", "mode"], "pro");
+        let two = options(&["thought_level", "mode"], "");
         thread.handle(generation, SessionEvent::Options(two.clone()));
         assert_eq!(remembered(&core), all);
         let _ = thread.state.lock().unwrap().vouch_confirmed(generation);

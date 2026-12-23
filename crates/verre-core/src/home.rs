@@ -760,7 +760,7 @@ pub(crate) fn write(path: &Path, value: &impl Serialize) -> Result<()> {
     })
 }
 
-fn atomic(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> Result<()> {
+pub(crate) fn atomic(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap()).map_err(internal)?;
     write(tmp.as_file_mut()).map_err(internal)?;
     tmp.as_file().sync_all().map_err(internal)?;
@@ -990,6 +990,7 @@ fn windows_uninstaller_recognises_everything_in_the_data_directory() {
         "config.json",
         "state.json",
         "desktop-recovery.json",
+        "attachments",
         "index.db",
         "logs",
         "raw",

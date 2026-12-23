@@ -4,19 +4,19 @@
 
 **Vedex 是我基于 [Verre](https://github.com/EveningStudy/verre) 做的 Windows 个人魔改版。** 感谢 EveningStudy 和 Verre 的贡献者。我平时主要用 Codex 和 DeepSeek Harness（DSH），希望在同一个项目里方便地切换两者，也希望有个更轻量的 Codex Desktop 替代工具。
 
-当前版本 **0.7.11 R29**。前半部分对应同步到的 [Verre v0.7.11](https://github.com/EveningStudy/verre/tree/v0.7.11)，`R29` 是个人修订号。Vedex 独立维护，按需选取上游改动。例如，R26 同步了侧栏「复制为 Markdown」，两边都能用。
+当前版本 **0.8.1 R30**。前半部分对应同步到的 [Verre v0.8.1](https://github.com/EveningStudy/verre/tree/v0.8.1)，`R30` 是个人修订号。Vedex 独立维护，按需选取上游改动。R30 同步了图片上传和草稿恢复、上下文统计、失效模型刷新、异步提问和手动标记未读，保留了 Vedex 的问答弹窗。
 
 ## Vedex 和 Verre 怎么选
 
 主要在 Windows 本机用 Codex 和 DSH，希望固定项目顺序、查看缓存命中率或定时续聊，可以选 Vedex。需要手机远程审批、语音输入或自定义代理，建议用 [Verre 原版](https://github.com/EveningStudy/verre/releases)。
 
-| 使用场景 | Verre 0.7.11 | Vedex 0.7.11 R29 |
+| 使用场景 | Verre 0.8.1 | Vedex 0.8.1 R30 |
 | --- | --- | --- |
 | 代理与语言 | 内置 24 个代理，可注册自定义 ACP 代理，8 种界面语言 | 只保留 Codex、DSH、OpenCode、Pi，以及简体中文和英语 |
 | 项目与归档 | 侧栏显示「进行中」和「已归档」，不活跃的项目归入「较早的项目」 | 项目全部列出，可固定顺序。去掉「进行中」分组，归档移到设置 |
 | 输入与回答 | Shift+Enter 换行，支持离线语音输入 | Alt+Enter 换行，移除语音。Codex 结构化提问用弹窗回答，历史里直接显示问答内容 |
 | DSH 首条消息 | 常规 ACP 流程在发送后提供更多会话选项 | 标准 DSH 配置下可先选模型和推理等级，用量面板同时显示 DSH 余额和 Codex 限额 |
-| 会话置顶 | 侧栏另列「已置顶」分组 | 只在原来的快速对话或所属项目内置顶，同一会话只显示一次 |
+| 会话置顶 | 侧栏另列「已置顶」分组 | 只在原来的快速对话或所属项目内置顶，同一会话只显示一次，未读标记也留在原分组 |
 | Computer Use | 无对应的 Windows 宿主开关 | 可选宿主支持本机窗口截图、点击和键盘输入，包含 Windows 10 1909 截图兼容处理 |
 | Browser / Chrome | 无对应的浏览器宿主开关 | 可分别启用 Edge 和 Chrome，通过 Playwright MCP 操作网页和截图 |
 | 定时执行 | 没有内置的本地定时任务面板 | 支持 Codex 和 DSH 定时执行，可新建或延续会话 |

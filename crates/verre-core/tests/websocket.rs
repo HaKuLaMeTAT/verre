@@ -345,6 +345,20 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path) {
     .await;
     assert_eq!(local.status, 200);
     let session = local.body["session"].as_str().unwrap().to_owned();
+    let auth = format!("Bearer {session}");
+    let headers = [("Authorization", auth.as_str())];
+    let route = "/api/attachments";
+    let gif = "GIF89a attached";
+    assert_eq!(http_text(addr, "POST", route, &[], gif).await.status, 401);
+    assert_eq!(http_text(addr, "POST", route, &headers, "text").await.status, 415);
+    let added = http_text(addr, "POST", route, &headers, gif).await;
+    assert_eq!(added.status, 200);
+    assert_eq!(added.body["mimeType"], "image/gif");
+    let attachment_path = format!("{route}/{}", added.body["id"].as_str().unwrap());
+    assert_eq!(http(addr, "GET", &attachment_path, &headers, None).await.raw_body, gif);
+    assert_eq!(http(addr, "DELETE", &attachment_path, &headers, None).await.status, 204);
+    assert_eq!(http(addr, "GET", &attachment_path, &headers, None).await.status, 404);
+
     assert_eq!(socket_error(addr, "http://untrusted.test").await, 403);
     assert_eq!(
         http(
@@ -1347,8 +1361,18 @@ async fn http(
     headers: &[(&str, &str)],
     body: Option<Value>,
 ) -> HttpReply {
-    let mut socket = TcpStream::connect(addr).await.unwrap();
     let body = body.map(|value| value.to_string()).unwrap_or_default();
+    http_text(addr, method, path, headers, &body).await
+}
+
+async fn http_text(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> HttpReply {
+    let mut socket = TcpStream::connect(addr).await.unwrap();
     let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
     if !headers
         .iter()

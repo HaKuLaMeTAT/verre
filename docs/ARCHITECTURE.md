@@ -53,6 +53,8 @@ The core resolves each agent's limits with one rule. An entry with `"override": 
 
 See [SECURITY.md](../SECURITY.md) for the full local data boundary and redaction rules.
 
+- `attachments/<sha256(device)>/<id>`: images attached to drafts. A message refers to them by id and the core puts the image in before the agent sees it, so WebSocket messages stay small and drafts keep their images across restarts. The client drops an image once it is sent or removed from its draft. Hourly upkeep removes the rest after 14 days, and the folder is held to 256 MiB, oldest out first.
+
 ## Agent adapters
 
 The R22 Windows build registers Codex, DeepSeek Harness, OpenCode and Pi. The other adapter descriptions below document upstream implementations. R22 does not register custom ACP commands.
@@ -71,6 +73,7 @@ The native protocol of the Codex desktop app and IDE extension. One long-lived p
 - New thread: `thread/start` with `cwd` only. Model, reasoning effort, approval policy and sandbox are sent only when the user changed them. Never send `baseInstructions`, `developerInstructions`, dynamic tools or config overrides.
 - Turn: `turn/start`; while running, a new message uses `turn/steer`; stop is `turn/interrupt`.
 - Server requests (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `item/tool/requestUserInput`, `mcpServer/elicitation/request`) become `InteractionRequest` items.
+- Questions Codex asks without waiting (`request_user_input_async`) arrive as `questions` on a completed `agentMessage`. The message stays in the timeline and an `InteractionRequest` with `blocking: false` follows it.
 - History: local inventory and native `thread/turns/list` and `thread/items/list`. Continue with `thread/resume`.
 - Options: `model/list` (models and their reasoning efforts), the collaboration/approval presets the server reports. Account: `account/read`, `account/login/*`, `account/rateLimits/read`.
 - Mentions: `skills/list` fills the composer's `@` menu. A chosen skill is inserted as `$name` text, which Codex resolves itself; a name shared by several skills is inserted as `[$name](path)`. Mentioned files stay as paths in the text, because Codex's structured `mention` input selects skills, plugins and apps, not files.

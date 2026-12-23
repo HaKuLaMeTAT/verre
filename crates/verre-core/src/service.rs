@@ -1215,6 +1215,25 @@ impl Core {
             needs_session: false,
         };
         normalize_agent_options(agent.id(), &mut result.options);
+        // A model the agent no longer has leaves the session as it started, which is what a
+        // session without choices shows.
+        let refused = selected.iter().any(|(id, value)| {
+            result.options.iter().any(|option| {
+                option.id == *id
+                    && option.category == ConfigCategory::Model
+                    && option.current_value != *value
+            })
+        });
+        let key = if refused {
+            option_key(
+                agent.id(),
+                version.as_deref(),
+                cache_cwd.as_deref(),
+                &BTreeMap::new(),
+            )?
+        } else {
+            key
+        };
         {
             let epochs = self.agent_config_epochs.lock().unwrap();
             let current = epochs.get(agent.id()).copied().unwrap_or(0);
@@ -1430,6 +1449,28 @@ impl Core {
     /// returned instead with the cached list they fall short of, for the thread to cache once the
     /// agent confirms a turn and to compare its options with until then: an agent without its
     /// backend can start with a partial list.
+    /// Caches what an agent offered in a session that did not start because it lacks a choice the
+    /// user made, so the next attempt chooses from that instead of the list that failed.
+    pub(crate) async fn remember_refusal(
+        &self,
+        agent_id: &str,
+        cwd: &Path,
+        options: Vec<verre_proto::ConfigOption>,
+    ) {
+        let options = verre_agent_api::AgentOptions {
+            options,
+            ..Default::default()
+        };
+        match self.remember_initial_options(agent_id, cwd, options).await {
+            Ok(_) => self.publish(ServerEvent::AgentOptionsChanged {
+                agent_id: agent_id.to_owned(),
+            }),
+            Err(error) => self
+                .home
+                .log(&format!("Could not cache the options offered: {error}")),
+        }
+    }
+
     pub(crate) async fn remember_initial_options(
         &self,
         agent_id: &str,
@@ -1710,6 +1751,7 @@ impl Core {
                     && matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Error)
                     && !thread.archived
                     && !thread.pinned
+                    && !thread.open_question
             })
             .collect();
         Ok(candidates)
@@ -1850,7 +1892,7 @@ impl Core {
     pub(crate) fn active_threads(&self) -> Result<ThreadsListResult> {
         let threads = self
             .store
-            .active_roots()?
+            .active_roots(&self.sessions.asking())?
             .into_iter()
             .map(|thread| self.overlay_with_live(thread))
             .filter(|thread| {
@@ -1858,6 +1900,7 @@ impl Core {
                     thread.status,
                     ThreadStatus::Running | ThreadStatus::AwaitingInput
                 ) || (thread.status == ThreadStatus::Error && thread.unseen_failure_id.is_some())
+                    || thread.open_question
             })
             .collect();
         Ok(ThreadsListResult {
@@ -2077,6 +2120,7 @@ impl Core {
         let _ = tokio::task::spawn_blocking(move || {
             core.record_title_bases();
             core.home.prune_raw();
+            crate::attachments::prune(&core.home);
             match core.store.compact_if_wasteful() {
                 Ok(0) => {}
                 Ok(bytes) => core
@@ -2156,23 +2200,41 @@ type OptionKey = (
 
 /// Caches options under an `option_key`. The agent's entries from other versions go, and at most
 /// a few remain per agent, those for a chosen model first to leave, so the cache follows the
-/// installed agent instead of growing with every version, folder and model tried.
+/// installed agent instead of growing with every version, folder and model tried. Models the
+/// folder offered before and no longer does were withdrawn by the agent, so entries of other
+/// folders still listing them go too.
 pub(crate) fn cache_options(
     state: &mut crate::home::State,
     key: String,
     value: AgentOptionsResult,
 ) {
     const PER_AGENT: usize = 8;
-    if let Ok((agent, version, ..)) = serde_json::from_str::<OptionKey>(&key) {
+    if let Ok((agent, version, cwd, _)) = serde_json::from_str::<OptionKey>(&key) {
+        let offered: BTreeSet<_> = crate::sessions::models(&value.options).collect();
+        let withdrawn: BTreeSet<String> = state
+            .options
+            .iter()
+            .filter(|(other, _)| {
+                !offered.is_empty()
+                    && serde_json::from_str::<OptionKey>(other).is_ok_and(|other| {
+                        (&other.0, &other.1, &other.2) == (&agent, &version, &cwd)
+                    })
+            })
+            .flat_map(|(_, before)| crate::sessions::models(&before.options))
+            .filter(|model| !offered.contains(model))
+            .map(str::to_owned)
+            .collect();
         let mut kept = Vec::new();
-        state.options.retain(|other, _| {
+        state.options.retain(|other, cached| {
             let Ok(parts) = serde_json::from_str::<OptionKey>(other) else {
                 return true;
             };
             if parts.0 != agent || *other == key {
                 return true;
             }
-            if version.is_some() && parts.1 != version {
+            if version.is_some() && parts.1 != version
+                || crate::sessions::models(&cached.options).any(|model| withdrawn.contains(model))
+            {
                 return false;
             }
             kept.push((!parts.3.is_empty(), other.clone()));
@@ -2233,6 +2295,7 @@ pub(crate) fn summary(agent_id: &str, record: SessionRecord) -> ThreadSummary {
         origin: record.origin,
         status: ThreadStatus::Idle,
         unseen_failure_id: None,
+        open_question: false,
         live: false,
         resumable: record.resumable,
         parent: None,
@@ -2408,6 +2471,61 @@ mod tests {
         );
         let key = option_key("codex", Some("1.0"), None, &BTreeMap::new()).unwrap();
         assert_eq!(option_key_agent(&key).as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn models_an_agent_withdrew_leave_every_folder() {
+        let mut state = crate::home::State::default();
+        let offer = |models: &[&str]| AgentOptionsResult {
+            options: serde_json::from_value(json!([{
+                "id": "model", "name": "Model", "category": "model", "currentValue": models[0],
+                "choices": models.iter().map(|model| json!({"name": model, "value": model}))
+                    .collect::<Vec<_>>(),
+            }]))
+            .unwrap(),
+            commands: Vec::new(),
+            needs_session: false,
+        };
+        let key = |agent: &str, cwd: &str, model: Option<&str>| {
+            let selected = model
+                .map(|model| BTreeMap::from([("model".to_owned(), model.to_owned())]))
+                .unwrap_or_default();
+            option_key(agent, Some("1"), Some(Path::new(cwd)), &selected).unwrap()
+        };
+        cache_options(
+            &mut state,
+            key("devin", "/a", None),
+            offer(&["free", "pro"]),
+        );
+        cache_options(
+            &mut state,
+            key("devin", "/a", Some("pro")),
+            offer(&["pro", "free"]),
+        );
+        cache_options(
+            &mut state,
+            key("devin", "/b", None),
+            offer(&["free", "pro"]),
+        );
+        cache_options(
+            &mut state,
+            key("other", "/b", None),
+            offer(&["free", "pro"]),
+        );
+
+        // Another folder may have models of its own, so a folder seen first withdraws nothing.
+        cache_options(&mut state, key("devin", "/c", None), offer(&["free"]));
+        assert_eq!(state.options.len(), 5);
+
+        cache_options(&mut state, key("devin", "/a", None), offer(&["free"]));
+        assert_eq!(
+            state.options.keys().cloned().collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                key("devin", "/a", None),
+                key("devin", "/c", None),
+                key("other", "/b", None)
+            ])
+        );
     }
 
     #[test]

@@ -3,33 +3,38 @@ import type { ThreadParent } from "./ThreadParent";
 import type { ThreadSource } from "./ThreadSource";
 import type { ThreadStatus } from "./ThreadStatus";
 
-export type ThreadSummary = { 
+export type ThreadSummary = {
 /**
  * `<agentId>:<nativeId>`.
  */
-id: string, agentId: string, 
+id: string, agentId: string,
 /**
  * The agent's own session id.
  */
-nativeId: string, title: string, preview: string | null, cwd: string | null, createdAt: number | null, updatedAt: number, source: ThreadSource, 
+nativeId: string, title: string, preview: string | null, cwd: string | null, createdAt: number | null, updatedAt: number, source: ThreadSource,
 /**
  * Raw origin label from the agent's own records (`Codex Desktop`, `codex_exec`, `claude-desktop`, ...).
  */
-origin: string | null, status: ThreadStatus, 
+origin: string | null, status: ThreadStatus,
 /**
  * A native session is currently attached inside Verre.
  */
-live: boolean, 
+live: boolean,
 /**
  * Sending a message will continue the native session. False means read-only history.
  */
-resumable: boolean, parent: ThreadParent | null, childCount: number, model: string | null, archived: boolean, 
+resumable: boolean, parent: ThreadParent | null, childCount: number, model: string | null, archived: boolean,
 /**
  * Verre-local pin flag; never written to the agent's own store.
  */
-pinned: boolean, 
+pinned: boolean,
 /**
  * Automated or internal background session (e.g. Codex `subAgent*`, blank history projection, unlinked `exec`).
  * Hidden from the primary sidebar by default unless explicitly requested.
  */
-internal: boolean, unseenFailureId: string | null, };
+internal: boolean, unseenFailureId: string | null,
+/**
+ * A question the agent asked without waiting is still unanswered. It outlives its turn, so
+ * an idle thread can have one.
+ */
+openQuestion: boolean, };

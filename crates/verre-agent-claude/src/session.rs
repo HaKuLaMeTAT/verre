@@ -1126,6 +1126,7 @@ impl State {
             RequestBody::Permission { options }
         };
         let request = InteractionRequest {
+            blocking: true,
             request_id: id.into(),
             call_id: string(source, "tool_use_id").map(str::to_owned),
             title,

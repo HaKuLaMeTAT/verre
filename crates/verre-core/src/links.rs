@@ -869,6 +869,7 @@ mod tests {
             origin: None,
             status: verre_proto::ThreadStatus::Idle,
             unseen_failure_id: None,
+            open_question: false,
             live: false,
             resumable: true,
             parent: None,
@@ -1488,6 +1489,7 @@ session_id={}",
             archived: false,
             pinned: false,
             unseen_failure_id: None,
+            open_question: false,
         };
         let items = [
             (

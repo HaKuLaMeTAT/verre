@@ -1406,6 +1406,8 @@ function StorageSection() {
                     </>
                   ) : part.kind === "index" ? (
                     <span>{t("storage.indexHint")}</span>
+                  ) : part.kind === "attachments" ? (
+                    <span>{t("storage.attachmentsHint")}</span>
                   ) : null}
                 </span>
               ))}
@@ -1435,6 +1437,7 @@ function StorageSection() {
 const STORAGE_PARTS = {
   index: "storage.index",
   diagnostics: "storage.diagnostics",
+  attachments: "storage.attachments",
   browser: "storage.browser",
   other: "storage.other",
 } as const satisfies Record<StoragePartKind, string>;
@@ -1505,7 +1508,7 @@ function AboutSection() {
       <SectionTitle title={t("settings.about")} />
       <Group>
         <Row label={t("settings.version")}>
-          <span className="font-mono text-xs text-muted-foreground">{app?.version} R29</span>
+          <span className="font-mono text-xs text-muted-foreground">{app?.version} R30</span>
         </Row>
         <Row label={t("settings.host")}>
           <span className="font-mono text-xs text-muted-foreground">

@@ -4,19 +4,19 @@
 
 **Vedex is my personal Windows fork of [Verre](https://github.com/EveningStudy/verre).** I built it as a lightweight alternative to Codex Desktop so I could switch between Codex and DeepSeek Harness (DSH) in the same project. Thanks to EveningStudy and the Verre contributors for the original app.
 
-**0.7.11 R29** tracks selected changes from [Verre v0.7.11](https://github.com/EveningStudy/verre/tree/v0.7.11). The `R29` suffix is my revision number. I maintain Vedex independently. For example, R26 picked up the sidebar’s **Copy as Markdown** action from upstream. Both apps have it.
+**0.8.1 R30** tracks selected changes from [Verre v0.8.1](https://github.com/EveningStudy/verre/tree/v0.8.1). The `R30` suffix is my revision number. I maintain Vedex independently. R30 brings over image uploads and draft recovery, context usage, stale model removal, asynchronous questions and marking threads unread. Vedex keeps its question dialog.
 
 ## Choosing between Vedex and Verre
 
 Choose Vedex for local Windows work with Codex and DSH, fixed project order, cache statistics and scheduled follow-ups. Choose [Verre](https://github.com/EveningStudy/verre/releases) for remote approvals from a phone, voice input or custom agents.
 
-| Workflow | Verre 0.7.11 | Vedex 0.7.11 R29 |
+| Workflow | Verre 0.8.1 | Vedex 0.8.1 R30 |
 | --- | --- | --- |
 | Agents and languages | 24 built-in agents, custom ACP commands and 8 UI languages | Codex, DSH, OpenCode and Pi only. English and Simplified Chinese. |
 | Projects and archives | Sidebar groups for in-progress and archived threads. Inactive projects move to Older projects. | All projects stay listed, with optional manual ordering. No in-progress group. Archives move to Settings. |
 | Input and replies | Shift+Enter for a line break and optional offline dictation | Alt+Enter for a line break. No dictation. Answer structured Codex questions in a dialog and read the questions and answers directly in history. |
 | First DSH message | The standard ACP flow exposes more conversation options after sending. | Choose the model and reasoning effort before sending with the standard DSH profile. See DSH balance alongside Codex limits. |
-| Pinned conversations | A separate Pinned group in the sidebar | Each pinned conversation appears once, at the top of Quick chats or its own project. |
+| Pinned conversations | A separate Pinned group in the sidebar | Pinned and unread conversations stay in their original group. Pinned conversations appear once, at the top. |
 | Computer Use | No dedicated Windows host toggle | Optional host for window screenshots, clicks and keyboard input, with a Windows 10 1909 capture adapter. |
 | Browser / Chrome | No dedicated browser host toggles | Enable Edge and Chrome separately to navigate, interact with pages and take screenshots via Playwright MCP. |
 | Scheduled work | No built-in local scheduler panel | Schedule Codex or DSH prompts in new or continuing conversations. |

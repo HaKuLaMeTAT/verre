@@ -326,6 +326,13 @@ fn app_server() {
                         {"type": "text", "text": "steer exactly", "text_elements": []},
                     ]})
                 );
+                send(event(
+                    "item/completed",
+                    json!({"threadId": "thread-1", "turnId": "turn-1", "item":
+                    {"type": "agentMessage", "id": "ask", "text": "Which branch?\n- main\n- dev",
+                        "delivery": "async",
+                        "questions": [{"title": "Which branch?", "options": ["main", "dev"]}, {"title": "Why?", "options": null}]}}),
+                ));
                 json!({"turnId": "turn-1"})
             }
             "turn/interrupt" => {
@@ -816,22 +823,39 @@ async fn test_adapter() {
     first.send(vec![text("steer exactly")]).await.unwrap();
     loop {
         if let SessionEvent::Item(item) = recv(&mut events).await {
-            if item.id == "call-async" {
-                let ItemKind::Request(request) = item.kind else { panic!("expected async dialog") };
+            if let ItemKind::Request(request) = item.kind {
+                assert!(!request.blocking);
+                assert_eq!(request.request_id, "call-async:questions");
                 let RequestBody::Questions { questions } = request.body else { panic!("expected questions") };
                 assert_eq!(questions.len(), 2);
+                assert_eq!(questions[0].id, json!(["request_user_input_async","call-async",0]).to_string());
                 assert_eq!(questions[0].choices[1].label, "Second");
                 assert!(questions[1].allow_free_text);
-                let resolution = RequestResolution::Answered { answers: BTreeMap::from([
-                    (questions[0].id.clone(), vec!["Second".into()]),
-                    (questions[1].id.clone(), vec!["自定义".into()]),
-                ]) };
-                first.respond(&request.request_id, resolution.clone()).await.unwrap();
-                assert!(first.respond(&request.request_id, resolution).await.is_err());
                 break;
             }
         }
     }
+    let mut asked = false;
+    let question = loop {
+        match recv(&mut events).await {
+            SessionEvent::Item(item) => match item.kind {
+                ItemKind::AgentMessage { text, .. } => asked |= text.starts_with("Which branch?"),
+                ItemKind::Request(request) => break request,
+                _ => {}
+            },
+            SessionEvent::Status(status) => assert_ne!(status, ThreadStatus::AwaitingInput),
+            _ => {}
+        }
+    };
+    assert!(asked, "the question also stays readable as a message");
+    assert!(!question.blocking);
+    let RequestBody::Questions { questions } = question.body else {
+        panic!("expected questions");
+    };
+    assert_eq!(questions[0].text, "Which branch?");
+    assert_eq!(questions[0].choices[1].label, "dev");
+    assert!(questions[0].allow_free_text);
+    assert!(questions[1].choices.is_empty());
     first.interrupt().await.unwrap();
     let mut merged_usage = false;
     loop {
