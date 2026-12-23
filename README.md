@@ -4,7 +4,14 @@
 
 **Vedex is my personal Windows fork of [Verre](https://github.com/EveningStudy/verre).** I built it as a lightweight alternative to Codex Desktop so I could switch between Codex and DeepSeek Harness (DSH) in the same project. Thanks to EveningStudy and the Verre contributors for the original app.
 
-**0.8.1 R31** tracks selected changes from [Verre v0.8.1](https://github.com/EveningStudy/verre/tree/v0.8.1). The `R31` suffix is my revision number. I maintain Vedex independently. R30 brings over image uploads and draft recovery, context usage, stale model removal, asynchronous questions and marking threads unread. Vedex keeps its question dialog.
+**0.8.1 R31** is my revision of [Verre v0.8.1](https://github.com/EveningStudy/verre/tree/v0.8.1). I select upstream changes for this Windows fork.
+
+## Recent changes
+
+- **R31 · Long conversations.** Vedex streams command output incrementally, keeps the editor steady while answers arrive and shares one recovery request when several message fragments go missing. Every turn remains reachable from the navigation rail.
+- **R30 · Drafts and questions.** This revision adopts upstream image draft recovery, model list refresh and unread controls. Vedex keeps its question dialog and restores unfinished answers when you switch conversations. The context meter shows current usage, while cache hits cover the whole conversation.
+
+In a Windows test with 3,002 prior prompts and a simulated Codex server, median time from Enter to the first visible text fell from 962 ms to 148 ms over six follow-up turns. This measures the desktop client. Cloud model latency was outside the test.
 
 ## Choosing between Vedex and Verre
 

@@ -4,7 +4,14 @@
 
 **Vedex 是我基于 [Verre](https://github.com/EveningStudy/verre) 做的 Windows 个人魔改版。** 感谢 EveningStudy 和 Verre 的贡献者。我平时主要用 Codex 和 DeepSeek Harness（DSH），希望在同一个项目里方便地切换两者，也希望有个更轻量的 Codex Desktop 替代工具。
 
-当前版本 **0.8.1 R31**。前半部分对应同步到的 [Verre v0.8.1](https://github.com/EveningStudy/verre/tree/v0.8.1)，`R31` 是个人修订号。Vedex 独立维护，按需选取上游改动。R30 同步了图片上传和草稿恢复、上下文统计、失效模型刷新、异步提问和手动标记未读，保留了 Vedex 的问答弹窗。
+当前版本 **0.8.1 R31**，基于 [Verre v0.8.1](https://github.com/EveningStudy/verre/tree/v0.8.1) 选择性同步。R31 是个人修订号。
+
+## 最近更新
+
+- **R31 · 长会话性能**　命令输出改为增量传输，回复过程中减少输入框重绘。连续丢失多条消息片段时，同一会话共用一次恢复请求。长会话仍可通过导航条定位每一轮。
+- **R30 · 草稿和提问**　同步上游的图片草稿恢复、模型列表刷新和手动标记未读。Vedex 保留独立问答弹窗，切换会话后可继续填写。上下文显示当前占用，缓存命中率按整个会话累计。
+
+在 Windows 上使用模拟 Codex 服务，载入 3,002 条历史提问后连续追问 6 轮，从按下回车到首段文字出现的中位时间由 962 毫秒降至 148 毫秒。测试覆盖桌面客户端，未测云端模型推理速度。
 
 ## Vedex 和 Verre 怎么选
 
