@@ -256,11 +256,17 @@ function FileRef({ target, variant, children }: { target: FileTarget; variant: "
   );
 }
 
-function ActiveFileRef({ target, variant, children }: { target: FileTarget; variant: "code" | "link"; children: ReactNode }) {
+function ActiveFileRef({ target: original, variant, children }: { target: FileTarget; variant: "code" | "link"; children: ReactNode }) {
   const t = useT();
   const local = useIsLocalDesktop();
   const cwd = useThreadCwd();
   const home = useStore((s) => s.app?.homeDir);
+  const windows = useStore((s) => s.app?.platform === "windows");
+  // Markdown can encode a drive path as /C:/... even without a file: scheme.
+  // Only strip that URL prefix on Windows. Leave UNC and workspace paths alone.
+  const target = windows && /^\/[a-z]:[\\/]/i.test(original.path)
+    ? { ...original, path: original.path.slice(1) }
+    : original;
   const label = target.line ? `${target.path}:${target.line}` : target.path;
   const className = cn("chat-file-ref", variant === "link" && "chat-file-ref-link");
   const copy = () => void copyText(target.path).then(() => toast.success(t("common.copied")));
@@ -283,9 +289,11 @@ function ActiveFileRef({ target, variant, children }: { target: FileTarget; vari
   const directory = /[\\/]$/.test(target.path);
   /** A network path is only touched from the menu, where its full address is shown. */
   const network = /^[\\/]{2}/.test(path);
-  const preview = () => actions.openPreviewDrawer(openCwd, path, target.line);
-  const reveal = () => void actions.openExternal(openCwd, "folder", path);
-  const edit = () => void actions.openExternal(openCwd, "editor", path, target.line);
+  const unsupported = windows && !network && path.startsWith("/");
+  const explain = () => toast.error(t("open.notWindowsPath", { path }));
+  const preview = () => unsupported ? explain() : actions.openPreviewDrawer(openCwd, path, target.line);
+  const reveal = () => unsupported ? explain() : void actions.openExternal(openCwd, "folder", path);
+  const edit = () => unsupported ? explain() : void actions.openExternal(openCwd, "editor", path, target.line);
   const open = (event: MouseEvent) => {
     if (network) copy();
     else if (previewable && (event.ctrlKey || event.metaKey)) edit();

@@ -929,24 +929,29 @@ impl App {
         // Only model/list is server-wide. Permissions and config remain project-specific.
         tokio::time::timeout(Duration::from_secs(10), async {
             let _refresh = self.model_refresh.lock().await;
-            let revision = {
-                let state = self.state.lock().unwrap();
-                if let Some((at, models)) = &state.models {
-                    if at.elapsed() < Duration::from_secs(15) {
-                        return Ok(models.clone());
+            // Startup can publish account/updated during model/list. Discard every page
+            // from the old revision and retry only this read within the same deadline.
+            for _ in 0..2 {
+                let revision = {
+                    let state = self.state.lock().unwrap();
+                    if let Some((at, models)) = &state.models {
+                        if at.elapsed() < Duration::from_secs(15) {
+                            return Ok(models.clone());
+                        }
                     }
+                    state.account_revision
+                };
+                let models = catalog::pages(self, "model/list", json!({})).await?;
+                let mut state = self.state.lock().unwrap();
+                if revision != state.account_revision {
+                    continue;
                 }
-                state.account_revision
-            };
-            let models = catalog::pages(self, "model/list", json!({})).await?;
-            let mut state = self.state.lock().unwrap();
-            if revision != state.account_revision {
-                return Err(unavailable("Codex account changed while loading models"));
+                if !models.is_empty() {
+                    state.models = Some((Instant::now(), models.clone()));
+                }
+                return Ok(models);
             }
-            if !models.is_empty() {
-                state.models = Some((Instant::now(), models.clone()));
-            }
-            Ok(models)
+            Err(unavailable("Codex account changed while loading models twice. Please retry."))
         })
         .await
         .map_err(|_| unavailable("Codex model/list timed out after 10 seconds"))?

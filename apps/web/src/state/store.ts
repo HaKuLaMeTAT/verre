@@ -2418,7 +2418,15 @@ export const actions = {
   async openExternal(cwd: string, target: OpenTarget, path?: string, line?: number) {
     await client()
       .request("workspace.openExternal", { cwd, target, ...(path ? { path } : {}), ...(line ? { line } : {}) })
-      .catch((error) => toast.error(errorMessage(error)));
+      .catch((error) => {
+        const reason = errorMessage(error);
+        if (path && (reason === "Path does not exist" || reason === "Workspace path does not exist")) {
+          const lang = resolvedLanguage(usePrefs.getState().language);
+          toast.error(translate(lang, "open.missingPath", { path: cwd ? [cwd, path].join(cwd.includes("\\") ? "\\" : "/") : path }));
+        } else {
+          toast.error(reason);
+        }
+      });
   },
 
   async attach(threadId: string) {

@@ -65,7 +65,9 @@ fn fake_exec() {
 }
 
 fn app_server() {
-    let scenario = env::args().skip(2).find(|arg| arg.starts_with("rate-limits-"));
+    let scenario = env::args().skip(2).find(|arg| {
+        arg.starts_with("rate-limits-") || arg.starts_with("model-change-")
+    });
     let mut output = io::stdout().lock();
     let mut send = |message: Value| {
         writeln!(output, "{message}").unwrap();
@@ -169,6 +171,16 @@ fn app_server() {
             "thread/backgroundTerminals/list" => {
                 assert_eq!(params["threadId"], "thread-1");
                 json!({"data": [], "nextCursor": null})
+            }
+            "model/list" if matches!(scenario.as_deref(), Some("model-change-once" | "model-change-twice")) => {
+                model_reads += 1;
+                if model_reads == 1 || (model_reads == 2 && scenario.as_deref() == Some("model-change-twice")) {
+                    send(event("account/updated", json!({"authMode": "chatgpt"})));
+                    std::thread::sleep(Duration::from_millis(100));
+                    json!({"data": [fake_model("stale", true, "low")]})
+                } else {
+                    json!({"data": [fake_model("fresh", true, "low")]})
+                }
             }
             "model/list" => {
                 model_reads += 1;
@@ -555,6 +567,21 @@ fn text(text: &str) -> ContentBlock {
 
 async fn test_adapter() {
     test_info_rate_limits().await;
+    for mode in ["model-change-once", "model-change-twice"] {
+        let mut spec = SpawnSpec::new(env::current_exe().unwrap());
+        spec.args.push(mode.into());
+        let agent = CodexAgent::from_spec(Some(spec));
+        let options = agent.options(None, &BTreeMap::new()).await;
+        if mode == "model-change-once" {
+            let options = options.unwrap().options;
+            let model = options.iter().find(|option| option.id == "model").unwrap();
+            assert!(model.choices.iter().any(|choice| choice.value == "fresh"));
+            assert!(!model.choices.iter().any(|choice| choice.value == "stale"));
+        } else {
+            assert!(matches!(options, Err(error) if error.code == ErrorCode::AgentUnavailable
+                && error.message.contains("account changed")));
+        }
+    }
     let agent = CodexAgent::new(Some(env::current_exe().unwrap()));
     let info = agent.info().await;
     assert_eq!(info.version.as_deref(), Some("0.169.0"));

@@ -496,6 +496,8 @@ export const zh: Record<MessageKey, string> = {
   "open.folder": "打开文件夹",
   "open.copyPath": "复制文件夹路径",
   "open.reveal": "在文件管理器中显示",
+  "open.notWindowsPath": "Windows 无法直接打开此路径，请使用本机路径：{path}",
+  "open.missingPath": "找不到文件或目录：{path}",
   "open.copyFilePath": "复制路径",
   "drawer.children": "关联会话（{n}）",
   "drawer.noChildren": "没有找到关联会话。",

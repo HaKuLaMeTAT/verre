@@ -494,6 +494,8 @@ export const en = {
   "open.folder": "Open folder",
   "open.copyPath": "Copy folder path",
   "open.reveal": "Reveal in file manager",
+  "open.notWindowsPath": "Use a Windows path to open this item: {path}",
+  "open.missingPath": "File or folder not found: {path}",
   "open.copyFilePath": "Copy path",
   "open.preview": "Preview",
   "open.browser": "Open in browser",
