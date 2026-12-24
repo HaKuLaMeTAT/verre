@@ -32,6 +32,7 @@ async fn native_stream_permission_queue_and_resume() {
     let session = agent
         .start(
             StartRequest {
+                gate: Default::default(),
                 cwd: cwd.path().to_path_buf(),
                 content: prompt("Reply with exactly: OK"),
                 options: BTreeMap::from([
@@ -164,6 +165,7 @@ async fn native_file_rewind() {
     let session = agent
         .start(
             StartRequest {
+                gate: Default::default(),
                 cwd: cwd.path().to_path_buf(),
                 content: prompt("Use the Write tool once to create rewind-probe.txt containing OK in the current directory, then reply with exactly: DONE"),
                 options: BTreeMap::from([
@@ -298,6 +300,7 @@ async fn native_parallel_auto_title_and_live_rename() {
     let session = agent
         .start(
             StartRequest {
+                gate: Default::default(),
                 cwd: cwd.path().to_path_buf(),
                 content: prompt(opening),
                 options: BTreeMap::from([("model".into(), "haiku".into())]),

@@ -3,19 +3,24 @@ import type { ForkCapabilities } from "./ForkCapabilities";
 import type { HistoryEditCapabilities } from "./HistoryEditCapabilities";
 import type { SessionManagement } from "./SessionManagement";
 
-export type AgentCapabilities = { imageInput: boolean, 
+export type AgentCapabilities = { imageInput: boolean,
 /**
  * A prompt sent while a turn is running steers that turn instead of queueing.
  */
-midTurnInput: boolean, 
+midTurnInput: boolean,
 /**
  * Sessions created outside Verre can be continued.
  */
-resume: boolean, 
+resume: boolean,
 /**
  * The agent can list its own stored sessions.
  */
-listSessions: boolean, fork: ForkCapabilities, historyEdit: HistoryEditCapabilities, sideQuestion: boolean, 
+listSessions: boolean, fork: ForkCapabilities, historyEdit: HistoryEditCapabilities, sideQuestion: boolean,
+/**
+ * A side question is asked together with the thread's earlier side questions and answers.
+ * Otherwise the agent answers each one on its own.
+ */
+sideQuestionHistory: boolean,
 /**
  * `agents.mentions` lists entries of the agent's own catalogue for the composer's `@` menu.
  */

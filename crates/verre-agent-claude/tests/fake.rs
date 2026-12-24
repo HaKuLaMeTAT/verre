@@ -128,6 +128,7 @@ async fn test() {
     let session = agent
         .start(
             StartRequest {
+                gate: Default::default(),
                 cwd: temp.path().to_path_buf(),
                 content: vec![
                     text(PROMPT),
@@ -228,7 +229,7 @@ async fn test() {
         };
         if step == "always" {
             assert_eq!(
-                session.side_question("What now?").await.unwrap(),
+                session.side_question("What now?", &[]).await.unwrap(),
                 "Side answer"
             );
             let checkpoint = prompt_id.as_deref().unwrap();
@@ -343,11 +344,11 @@ async fn test() {
     assert_eq!(unavailable.error.as_deref(), Some("No checkpoint"));
     assert!(unavailable.files_changed.is_empty());
     assert_eq!(
-        session.side_question("And then?").await.unwrap(),
+        session.side_question("And then?", &[]).await.unwrap(),
         "Side answer"
     );
     assert_eq!(
-        session.side_question("no answer").await.unwrap_err().code,
+        session.side_question("no answer", &[]).await.unwrap_err().code,
         ErrorCode::Internal
     );
     assert!(session
@@ -643,6 +644,7 @@ async fn verre_entrypoint_history_and_native_fast_mode() {
     let started = agent
         .start(
             StartRequest {
+                gate: Default::default(),
                 cwd: temp.path().to_path_buf(),
                 content: vec![text("ping")],
                 options: BTreeMap::from([("model".into(), "opus".into())]),
@@ -674,6 +676,7 @@ async fn verre_entrypoint_history_and_native_fast_mode() {
     let started_std = agent
         .start(
             StartRequest {
+                gate: Default::default(),
                 cwd: temp.path().to_path_buf(),
                 content: vec![text("ping")],
                 options: BTreeMap::from([
@@ -744,6 +747,7 @@ async fn verre_entrypoint_history_and_native_fast_mode() {
         let session = blocked
             .start(
                 StartRequest {
+                    gate: Default::default(),
                     cwd: temp.path().to_path_buf(),
                     content: vec![text("ping")],
                     options: BTreeMap::from([("model".into(), "opus".into())]),
@@ -779,6 +783,7 @@ async fn verre_entrypoint_history_and_native_fast_mode() {
     let session = failing
         .start(
             StartRequest {
+                gate: Default::default(),
                 cwd: temp.path().to_path_buf(),
                 content: vec![text("ping")],
                 options: BTreeMap::from([("model".into(), "opus".into())]),

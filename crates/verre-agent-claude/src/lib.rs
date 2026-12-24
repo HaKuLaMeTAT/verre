@@ -265,6 +265,7 @@ impl Agent for ClaudeAgent {
                 },
                 history_edit: self.history_edit_capabilities(),
                 side_question: true,
+                side_question_history: false,
                 mention_targets: false,
                 session_management: session_management(),
             },
@@ -311,6 +312,7 @@ impl Agent for ClaudeAgent {
                 },
                 history_edit: self.history_edit_capabilities(),
                 side_question: true,
+                side_question_history: false,
                 mention_targets: false,
                 session_management: session_management(),
             },
@@ -405,6 +407,10 @@ impl Agent for ClaudeAgent {
         let session = self
             .launch(uuid()?, Some(req.cwd), LaunchMode::New, req.options, sink)
             .await?;
+        if let Err(error) = req.gate.commit() {
+            session.detach().await;
+            return Err(error);
+        }
         if let Err(error) = session.send(req.content).await {
             session.detach().await;
             return Err(error);

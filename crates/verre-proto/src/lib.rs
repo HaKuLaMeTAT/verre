@@ -103,6 +103,10 @@ pub struct AgentCapabilities {
     pub history_edit: HistoryEditCapabilities,
     #[serde(default)]
     pub side_question: bool,
+    /// A side question is asked together with the thread's earlier side questions and answers.
+    /// Otherwise the agent answers each one on its own.
+    #[serde(default)]
+    pub side_question_history: bool,
     /// `agents.mentions` lists entries of the agent's own catalogue for the composer's `@` menu.
     #[serde(default)]
     pub mention_targets: bool,
@@ -452,6 +456,24 @@ pub enum ToolContent {
         mime_type: String,
         data: String,
     },
+    /// Stands in for the input, output and content of a finished call in a page requested with
+    /// `collapsed`. Carries what the closed row shows; `threads.item` returns the rest.
+    Omitted {
+        /// One entry per file change, in order.
+        files: Vec<ToolFileStats>,
+        exit_code: Option<i32>,
+        /// The output holds the steps of a subagent (`subagentItems`).
+        subagent: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ToolFileStats {
+    pub path: String,
+    pub additions: u32,
+    pub deletions: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -755,6 +777,23 @@ pub enum ThreadEvent {
     Queue {
         messages: Vec<QueuedMessage>,
     },
+    /// Full replacement of the thread's answered side questions, oldest first.
+    SideAnswers {
+        answers: Vec<SideAnswer>,
+    },
+}
+
+/// A side question the agent answered outside the conversation. Verre keeps the newest ones for
+/// each thread until the user clears them or the thread goes away.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SideAnswer {
+    pub id: String,
+    #[ts(type = "number")]
+    pub ts: i64,
+    pub question: String,
+    pub answer: String,
 }
 
 /// One line of the raw wire log: exactly what Verre sent to or received from the agent process.

@@ -94,6 +94,7 @@ pub(crate) async fn run(core: &Core, args: Args) -> Result<()> {
             agent
                 .start(
                     StartRequest {
+                        gate: Default::default(),
                         cwd,
                         content,
                         options: BTreeMap::new(),

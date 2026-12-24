@@ -300,7 +300,7 @@ impl Core {
     async fn dispatch_schedule(self: &Arc<Self>, spec: &Spec) -> Result<Option<String>> {
         spec.validate()?;
         if spec.mode == SessionMode::New || (spec.mode == SessionMode::Reuse && spec.target.is_none()) {
-            return self.start(spec.params()).await.map(|(summary, _)| Some(summary.id));
+            return self.start(spec.params(), Default::default()).await.map(|(summary, _)| Some(summary.id));
         }
         self.check_schedule_target(spec)?;
         let id = spec.target.as_deref().ok_or_else(|| bad_request("Missing conversation"))?;

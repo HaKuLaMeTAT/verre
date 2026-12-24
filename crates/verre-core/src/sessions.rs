@@ -10,18 +10,20 @@ use std::{
 
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use verre_agent_api::{
-    AgentError, ItemDraft, LiveRollback, Result, Session, SessionEvent, StartRequest, Transcript,
+    AgentError, ItemDraft, LiveRollback, Result, SendGate, Session, SessionEvent, StartRequest, Transcript,
 };
 use verre_proto::{rpc::*, *};
 
 use crate::{
-    bad_request, internal, links::Projection, not_found, now, page_limit, service::CachedOptions,
-    Core,
+    bad_request, collapsed, internal, links::Projection, not_found, now, page_limit,
+    service::CachedOptions, Core,
 };
 
 const DORMANT_THREADS: usize = 16;
 const RETAINED_EVENTS: usize = 256;
 const RETAINED_SENDS: usize = 256;
+const RETAINED_SIDE_ANSWERS: usize = 20;
+const SIDE_ANSWER_BYTES: usize = 256 * 1024;
 /// Soft uncompressed JSON byte cap for one page of timeline items (`threads.open` / `threads.items`).
 /// At least one item is always returned so pagination always makes progress even on oversized items.
 const PAGE_BYTE_BUDGET: usize = 512 * 1024;
@@ -63,6 +65,8 @@ pub(crate) struct Thread {
     /// Orders listings applied to this thread, so one read from the index earlier cannot land
     /// after a newer one.
     listing: Mutex<()>,
+    /// Orders writes of side answers.
+    side_answers_write: Mutex<()>,
 }
 
 /// Options a new session started with, and the key of its agent's cache they belong under.
@@ -126,6 +130,7 @@ struct Timeline {
     initial_options: Option<StartingOptions>,
     history_reload_needed: bool,
     side_questions: usize,
+    side_answers: Vec<SideAnswer>,
     /// A live session added items since the timeline was last built from stored history.
     session_items: bool,
 }
@@ -251,19 +256,20 @@ impl Core {
         id: &str,
         limit: Option<u32>,
     ) -> Result<ThreadOpenResult> {
-        Ok(self.open(id, limit).await?.0)
+        Ok(self.open(id, limit, false).await?.0)
     }
 
     pub(crate) async fn open(
         self: &Arc<Self>,
         id: &str,
         limit: Option<u32>,
+        collapsed: bool,
     ) -> Result<(ThreadOpenResult, Arc<Thread>)> {
         let thread = self.thread(id).await.inspect_err(|error| {
             self.home
                 .log(&format!("Opening {id} failed ({:?}): {error}", error.code));
         })?;
-        let mut snapshot = thread.snapshot(limit);
+        let mut snapshot = thread.snapshot(limit, collapsed);
         if !snapshot.thread.live && !thread.options_reported() {
             let (cached, from) = self.cached_thread_options(&snapshot.thread);
             if from == CachedOptions::Own || !cached.options.is_empty() {
@@ -443,6 +449,7 @@ impl Core {
         state.options = cached.options;
         state.commands = cached.commands;
         state.set_children(self.store.children(id)?);
+        state.side_answers = self.home.read_side_answers(id);
         if became_read_only {
             state.summary.resumable = false;
         } else if unknown && !matches!(agent_id, "claude" | "codex") {
@@ -476,6 +483,7 @@ impl Core {
     pub(crate) async fn start(
         self: &Arc<Self>,
         params: ThreadStartParams,
+        gate: SendGate,
     ) -> Result<(ThreadSummary, Arc<Thread>)> {
         self.check_agent_enabled(&params.agent_id)?;
         let registry = self.registry();
@@ -503,6 +511,7 @@ impl Core {
                         cwd: cwd.clone(),
                         content: params.content.clone(),
                         options: params.options.clone(),
+                        gate: gate.clone(),
                     },
                     sink.clone(),
                 )
@@ -525,6 +534,10 @@ impl Core {
                         .any(|(id, value)| !offers_choice(options, id, value))
                 }) {
                     self.remember_refusal(&params.agent_id, &cwd, options).await;
+                }
+                if params.cwd.trim().is_empty() {
+                    // Removes the folder made for this chat only while nothing is in it.
+                    let _ = std::fs::remove_dir(&cwd);
                 }
                 return Err(error);
             }
@@ -561,7 +574,7 @@ impl Core {
                 Ok(held) => {
                     if let Some((key, options, cached)) = held {
                         initial_options = Some((key, options));
-                        options_before = Some(cached);
+                        options_before = cached;
                     }
                 }
                 Err(error) => self
@@ -756,6 +769,7 @@ impl Thread {
             core: Arc::downgrade(core),
             options_write: Mutex::new(()),
             listing: Mutex::new(()),
+            side_answers_write: Mutex::new(()),
         }
     }
 
@@ -1012,11 +1026,11 @@ impl Thread {
         }
     }
 
-    pub(crate) fn snapshot(&self, limit: Option<u32>) -> ThreadOpenResult {
+    pub(crate) fn snapshot(&self, limit: Option<u32>, collapsed: bool) -> ThreadOpenResult {
         let mut state = self.state.lock().unwrap();
         state.last_access = Instant::now();
-        let page = state.page(state.items.len(), limit);
-        ThreadOpenResult {
+        let page = state.page(state.items.len(), limit, collapsed);
+        let mut opened = ThreadOpenResult {
             thread: self.core().overlay(state.summary.clone()),
             items: page.items,
             has_more: page.has_more,
@@ -1025,7 +1039,24 @@ impl Thread {
             commands: state.commands.clone(),
             usage: state.usage.clone(),
             queue: state.queue.iter().cloned().collect(),
+            side_answers: state.side_answers.clone(),
+        };
+        drop(state);
+        if collapsed {
+            collapse_items(&mut opened.items);
         }
+        opened
+    }
+
+    pub(crate) fn full_item(&self, id: &str) -> Result<Item> {
+        let mut state = self.state.lock().unwrap();
+        state.last_access = Instant::now();
+        state
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .cloned()
+            .ok_or_else(|| not_found("This item is no longer in the thread"))
     }
 
     pub(crate) fn items(
@@ -1033,6 +1064,21 @@ impl Thread {
         before: u64,
         after: Option<u64>,
         limit: Option<u32>,
+        collapsed: bool,
+    ) -> ThreadItemsResult {
+        let mut page = self.page(before, after, limit, collapsed);
+        if collapsed {
+            collapse_items(&mut page.items);
+        }
+        page
+    }
+
+    fn page(
+        &self,
+        before: u64,
+        after: Option<u64>,
+        limit: Option<u32>,
+        collapsed: bool,
     ) -> ThreadItemsResult {
         let mut state = self.state.lock().unwrap();
         state.last_access = Instant::now();
@@ -1043,7 +1089,7 @@ impl Thread {
             let mut stop = start;
             let mut bytes = 0usize;
             while stop < latest {
-                let item_bytes = estimated_item_bytes(&state.items[stop], PAGE_BYTE_BUDGET);
+                let item_bytes = page_item_bytes(&state.items[stop], collapsed);
                 if stop > start && bytes.saturating_add(item_bytes) > PAGE_BYTE_BUDGET {
                     break;
                 }
@@ -1055,7 +1101,7 @@ impl Thread {
                 has_more: stop < end,
             };
         }
-        state.page(end, limit)
+        state.page(end, limit, collapsed)
     }
 
     pub(crate) fn find(&self, query: &str) -> ThreadFindResult {
@@ -1524,6 +1570,15 @@ impl Thread {
         Ok(session)
     }
 
+    pub(crate) async fn resume(self: &Arc<Self>) -> Result<()> {
+        let _operation = self.operations.lock().await;
+        if self.core().overlay(self.summary()).archived {
+            return Err(bad_request("Unarchive the thread before resuming it"));
+        }
+        self.attach(None).await?;
+        Ok(())
+    }
+
     pub(crate) async fn confirm_send(&self, key: &(String, String)) -> bool {
         let _operation = self.operations.lock().await;
         self.state.lock().unwrap().accepted_sends.contains(key)
@@ -1564,8 +1619,11 @@ impl Thread {
         self: &Arc<Self>,
         content: Vec<ContentBlock>,
         attempt: Option<(String, String)>,
+        gate: SendGate,
     ) -> Result<bool> {
-        let _operation = self.operations.lock().await;
+        let _operation = gate
+            .unless_cancelled(async { Ok(self.operations.lock().await) })
+            .await?;
         if attempt
             .as_ref()
             .is_some_and(|key| self.state.lock().unwrap().accepted_sends.contains(key))
@@ -1594,6 +1652,7 @@ impl Thread {
                         "Thread input queue is full",
                     ));
                 }
+                gate.commit()?;
                 state.queue_seq += 1;
                 let id = format!("q:{}", state.queue_seq);
                 state.queue.push_back(QueuedMessage { id, content });
@@ -1603,7 +1662,8 @@ impl Thread {
                 return Ok(true);
             }
         }
-        let session = self.attach(None).await?;
+        let session = gate.unless_cancelled(self.attach(None)).await?;
+        gate.commit()?;
         self.send_now(&core, session, content).await?;
         self.state.lock().unwrap().record_send(attempt);
         Ok(true)
@@ -2004,7 +2064,7 @@ impl Thread {
         };
         let sent = match content {
             Ok(Some(content)) => {
-                let sent = self.send(content.clone(), None).await;
+                let sent = self.send(content.clone(), None, SendGate::default()).await;
                 if sent.is_err() {
                     let mut state = self.state.lock().unwrap();
                     state.sent_answers.retain(|answer| *answer != content);
@@ -2129,7 +2189,7 @@ impl Thread {
                 core.thread_changed(state.summary.clone());
                 core.publish(ServerEvent::AppResync {});
             }
-            return Ok(self.snapshot(None));
+            return Ok(self.snapshot(None, false));
         }
         if matches!(edited, LiveRollback::Detach) {
             self.release(Release::Edit(params)).await?;
@@ -2158,7 +2218,7 @@ impl Thread {
             ));
         }
         self.reload_after_rollback(&summary).await?;
-        Ok(self.snapshot(None))
+        Ok(self.snapshot(None, false))
     }
 
     async fn retry_history_reload(&self) -> Result<()> {
@@ -2215,7 +2275,8 @@ impl Thread {
     pub(crate) async fn side_question(self: &Arc<Self>, question: &str) -> Result<String> {
         let core = self.core();
         let agent_id = self.state.lock().unwrap().summary.agent_id.clone();
-        if !core.agent_info(&agent_id).await?.capabilities.side_question {
+        let capabilities = core.agent_info(&agent_id).await?.capabilities;
+        if !capabilities.side_question {
             return Err(bad_request("Agent does not support side questions"));
         }
         let session = {
@@ -2225,9 +2286,70 @@ impl Thread {
             session
         };
         let _pending = SideQuestion(self);
+        let earlier = if capabilities.side_question_history {
+            self.state.lock().unwrap().side_answers.clone()
+        } else {
+            Vec::new()
+        };
         let registry = core.registry();
-        core.user_agent_call_on(&registry, &agent_id, || session.side_question(question))
-            .await
+        let answer = core
+            .user_agent_call_on(&registry, &agent_id, || {
+                session.side_question(question, &earlier)
+            })
+            .await?;
+        let id = crate::home::secret(8)?;
+        self.change_side_answers(&core, |answers| {
+            answers.push(SideAnswer {
+                id,
+                ts: now(),
+                question: question.to_owned(),
+                answer: answer.clone(),
+            });
+            let mut bytes = 0;
+            let kept = answers
+                .iter()
+                .rev()
+                .take(RETAINED_SIDE_ANSWERS)
+                .take_while(|side| {
+                    bytes += side.question.len() + side.answer.len();
+                    bytes <= SIDE_ANSWER_BYTES
+                })
+                .count();
+            answers.drain(..answers.len() - kept.max(1));
+        });
+        Ok(answer)
+    }
+
+    pub(crate) fn clear_side_answers(&self) {
+        self.change_side_answers(&self.core(), Vec::clear);
+    }
+
+    fn change_side_answers(&self, core: &Core, change: impl FnOnce(&mut Vec<SideAnswer>)) {
+        let _write = self.side_answers_write.lock().unwrap();
+        let (id, answers) = {
+            let mut state = self.state.lock().unwrap();
+            change(&mut state.side_answers);
+            let answers = state.side_answers.clone();
+            state.emit(
+                core,
+                ThreadEvent::SideAnswers {
+                    answers: answers.clone(),
+                },
+            );
+            (state.summary.id.clone(), answers)
+        };
+        // A thread deleted while its agent was answering keeps no record.
+        let known = core
+            .sessions
+            .get(&id)
+            .is_some_and(|thread| std::ptr::eq(thread.as_ref(), self));
+        if !known {
+            return;
+        }
+        if let Err(error) = core.home.write_side_answers(&id, &answers) {
+            core.home
+                .log(&format!("Could not save side answers of {id}: {error}"));
+        }
     }
 
     pub(crate) async fn rewind_files(
@@ -2515,6 +2637,7 @@ impl Timeline {
             initial_options: None,
             history_reload_needed: false,
             side_questions: 0,
+            side_answers: Vec::new(),
             session_items: false,
         }
     }
@@ -2528,13 +2651,13 @@ impl Timeline {
         }
     }
 
-    fn page(&self, end: usize, limit: Option<u32>) -> ThreadItemsResult {
+    fn page(&self, end: usize, limit: Option<u32>, collapsed: bool) -> ThreadItemsResult {
         let earliest = end.saturating_sub(page_limit(limit, 200, 2000));
         let mut start = end;
         let mut bytes = 0usize;
         while start > earliest {
             let next = start - 1;
-            let item_bytes = estimated_item_bytes(&self.items[next], PAGE_BYTE_BUDGET);
+            let item_bytes = page_item_bytes(&self.items[next], collapsed);
             if start < end && bytes.saturating_add(item_bytes) > PAGE_BYTE_BUDGET {
                 break;
             }
@@ -3447,6 +3570,31 @@ fn new_summary(
     summary
 }
 
+fn collapse_items(items: &mut [Item]) {
+    for item in items {
+        let bytes = estimated_item_bytes(item, collapsed::INLINE_TOOL_BYTES);
+        if let ItemKind::ToolCall(tool) = &mut item.kind {
+            if collapsed::collapses(tool, bytes) {
+                collapsed::collapse(tool);
+            }
+        }
+    }
+}
+
+fn page_item_bytes(item: &Item, collapsed: bool) -> usize {
+    let bytes = estimated_item_bytes(item, PAGE_BYTE_BUDGET);
+    match &item.kind {
+        ItemKind::ToolCall(tool) if collapsed && collapsed::collapses(tool, bytes) => {
+            let shown = tool
+                .title
+                .len()
+                .saturating_add(collapsed::INLINE_TOOL_BYTES);
+            shown.min(bytes)
+        }
+        _ => bytes,
+    }
+}
+
 fn estimated_item_bytes(item: &Item, cap: usize) -> usize {
     let cap = cap.saturating_add(1);
     let mut total = 128usize
@@ -3543,6 +3691,11 @@ fn estimated_item_bytes(item: &Item, cap: usize) -> usize {
                         }
                         if let Some(cwd) = cwd {
                             add(&mut total, cwd.len());
+                        }
+                    }
+                    ToolContent::Omitted { files, .. } => {
+                        for file in files {
+                            add(&mut total, file.path.len().saturating_add(48));
                         }
                     }
                     ToolContent::Image { mime_type, data } => {
@@ -4122,14 +4275,14 @@ mod tests {
             state.item(user(&i.to_string(), None, "message"));
         }
         let thread = Thread::new(&core, state);
-        let older = thread.items(7, None, Some(2));
+        let older = thread.items(7, None, Some(2), false);
         assert_eq!(older.items[0].ordinal, 5);
         assert!(older.has_more);
-        let newer = thread.items(7, Some(2), Some(2));
+        let newer = thread.items(7, Some(2), Some(2), false);
         assert_eq!(newer.items[0].ordinal, 3);
         assert!(newer.has_more);
-        assert!(!thread.items(7, Some(4), Some(2)).has_more);
-        assert!(thread.items(7, Some(9), Some(2)).items.is_empty());
+        assert!(!thread.items(7, Some(4), Some(2), false).has_more);
+        assert!(thread.items(7, Some(9), Some(2), false).items.is_empty());
     }
 
     #[test]
@@ -4161,42 +4314,112 @@ mod tests {
         let thread = Thread::new(&core, state);
 
         // Newest item alone exceeds the budget, so the first page still returns it and marks has_more.
-        let first = thread.snapshot(Some(200));
+        let first = thread.snapshot(Some(200), false);
         assert_eq!(first.items.len(), 1);
         assert_eq!(first.items[0].id, "giant");
         assert!(first.has_more);
 
         // Next backward page packs two 200 KiB items (~400 KiB <= 512 KiB) and stops before the third.
-        let second = thread.items(first.items[0].ordinal, None, Some(200));
+        let second = thread.items(first.items[0].ordinal, None, Some(200), false);
         assert_eq!(second.items.len(), 2);
         assert_eq!(second.items[0].id, "m3");
         assert_eq!(second.items[1].id, "m4");
         assert!(second.has_more);
 
         // Remaining two items finish the history.
-        let third = thread.items(second.items[0].ordinal, None, Some(200));
+        let third = thread.items(second.items[0].ordinal, None, Some(200), false);
         assert_eq!(third.items.len(), 2);
         assert_eq!(third.items[0].id, "m1");
         assert_eq!(third.items[1].id, "m2");
         assert!(!third.has_more);
 
         // Forward paging applies the same budget and still returns a single oversized item.
-        let forward_one = thread.items(u64::MAX, Some(0), Some(200));
+        let forward_one = thread.items(u64::MAX, Some(0), Some(200), false);
         assert_eq!(forward_one.items.len(), 2);
         assert_eq!(forward_one.items[0].id, "m1");
         assert_eq!(forward_one.items[1].id, "m2");
         assert!(forward_one.has_more);
 
-        let forward_two = thread.items(u64::MAX, Some(forward_one.items[1].ordinal), Some(200));
+        let forward_two = thread.items(
+            u64::MAX,
+            Some(forward_one.items[1].ordinal),
+            Some(200),
+            false,
+        );
         assert_eq!(forward_two.items.len(), 2);
         assert_eq!(forward_two.items[0].id, "m3");
         assert_eq!(forward_two.items[1].id, "m4");
         assert!(forward_two.has_more);
 
-        let forward_giant = thread.items(u64::MAX, Some(forward_two.items[1].ordinal), Some(200));
+        let forward_giant = thread.items(
+            u64::MAX,
+            Some(forward_two.items[1].ordinal),
+            Some(200),
+            false,
+        );
         assert_eq!(forward_giant.items.len(), 1);
         assert_eq!(forward_giant.items[0].id, "giant");
         assert!(!forward_giant.has_more);
+    }
+
+    #[test]
+    fn collapsed_pages_leave_finished_tool_bodies_to_be_read_on_demand() {
+        let (_root, core) = test_core();
+        let mut state = Timeline::new(new_summary("fake", "tools", "tools".into(), None));
+        let output = "log line\n".repeat(32 * 1024);
+        for i in 1..=60 {
+            state.item(ItemDraft {
+                id: format!("t{i}"),
+                ts: Some(i),
+                turn_id: None,
+                kind: ItemKind::ToolCall(ToolCall {
+                    call_id: format!("t{i}"),
+                    kind: ToolKind::Execute,
+                    name: Some("Bash".into()),
+                    title: "cargo test".into(),
+                    status: if i == 60 {
+                        ToolStatus::InProgress
+                    } else {
+                        ToolStatus::Completed
+                    },
+                    input: None,
+                    output: None,
+                    content: vec![ToolContent::Terminal {
+                        command: None,
+                        cwd: None,
+                        output: if i == 59 { "ok".into() } else { output.clone() },
+                        exit_code: Some(0),
+                    }],
+                    locations: Vec::new(),
+                    child_thread_ids: Vec::new(),
+                }),
+            });
+        }
+        let thread = Thread::new(&core, state);
+        let omitted = |item: &Item| {
+            matches!(&item.kind, ItemKind::ToolCall(tool)
+                if matches!(tool.content[..], [ToolContent::Omitted { exit_code: Some(0), .. }]))
+        };
+
+        let opened = thread.snapshot(Some(200), true);
+        assert_eq!(opened.items.len(), 60);
+        assert!(!opened.has_more);
+        assert!(opened.items[..58].iter().all(omitted));
+        assert!(!opened.items[58..].iter().any(omitted));
+        assert!(serde_json::to_vec(&opened.items[..58]).unwrap().len() < 32 * 1024);
+
+        let older = thread.items(59, None, Some(200), true);
+        assert_eq!(older.items, opened.items[..58]);
+        let forward = thread.items(59, Some(0), Some(200), true);
+        assert_eq!(forward.items, opened.items[..58]);
+
+        let full = thread.items(59, None, Some(1), false).items.remove(0);
+        assert!(!omitted(&full));
+        assert_eq!(thread.full_item("t58").unwrap(), full);
+        assert_eq!(
+            thread.full_item("gone").unwrap_err().code,
+            ErrorCode::NotFound
+        );
     }
 
     fn test_core() -> (tempfile::TempDir, Arc<Core>) {
@@ -4573,7 +4796,10 @@ mod tests {
     async fn a_typed_message_settles_open_questions() {
         let (_root, _core, thread, session) = asking(&["a", "b"]);
         let content = vec![ContentBlock::Text { text: "go".into() }];
-        thread.send(content, None).await.unwrap();
+        thread
+            .send(content, None, SendGate::default())
+            .await
+            .unwrap();
         assert_eq!(*session.sent.lock().unwrap(), ["go"]);
         for id in ["a", "b"] {
             assert_eq!(resolution(&thread, id), Some(answered(&[])));

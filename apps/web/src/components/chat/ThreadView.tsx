@@ -13,6 +13,7 @@ import {
   GitBranchIcon,
   GitForkIcon,
   LockIcon,
+  MessageCircleQuestionMarkIcon,
   MoreHorizontalIcon,
   PencilIcon,
   PinIcon,
@@ -20,11 +21,10 @@ import {
   ScrollTextIcon,
   SquareArrowOutUpRightIcon,
   SquareTerminalIcon,
-  UnplugIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { ContentBlock, ThreadSummary } from "~/api/types";
+import type { ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
 import { basename, tildePath } from "~/lib/format";
 import { exportThreadAsMarkdown } from "~/lib/exportThread";
@@ -39,7 +39,7 @@ import { useEditedFiles } from "../drawer/ChangesPanel";
 import { RightDrawer } from "../RightDrawer";
 import { MobileSidebarButton } from "../Shell";
 import { isQuickChatFolder, isScratchOrTempPath } from "../sidebar/Sidebar";
-import { ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, ThreadUnreadMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
+import { ThreadConnectionMenuItem, ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, ThreadUnreadMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, Tip } from "../ui/overlay";
 import { Badge, Spinner } from "../ui/primitives";
@@ -307,6 +307,29 @@ function SubSessionsPill({ summary }: { summary: ThreadSummary }) {
   );
 }
 
+function SidePill({ threadId }: { threadId: string }) {
+  const t = useT();
+  const count = useStore((s) => (s.open[threadId]?.sideAnswers.length ?? 0) + (s.sideQuestions[threadId]?.length ?? 0));
+  const pending = useStore((s) => !!s.sideQuestions[threadId]?.some((entry) => entry.error === null));
+  const active = useStore((s) => s.rightDrawer?.kind === "side");
+  if (count === 0) return null;
+  return (
+    <Tip label={t("side.pill", { n: count })}>
+      <Button
+        size="xs"
+        variant="ghost-muted"
+        aria-pressed={active}
+        aria-label={t("side.pill", { n: count })}
+        className={cn("tabular-nums", active && "bg-accent text-foreground")}
+        onClick={() => (active ? actions.closeDrawer() : actions.openSideDrawer())}
+      >
+        {pending ? <Spinner className="size-3 text-info-foreground" /> : <MessageCircleQuestionMarkIcon />}
+        {count}
+      </Button>
+    </Tip>
+  );
+}
+
 function ChangesPill({ threadId, cwd }: { threadId: string; cwd: string | null }) {
   const t = useT();
   const changesShortcut = formatShortcut(useBinding("changes"));
@@ -383,6 +406,7 @@ function ThreadHeader({ thread, threadId }: { thread: ThreadControls | undefined
     return cwd ? s.projects.find((project) => project.path.replace(/[\\/]+$/, "").toLowerCase() === cwd)?.name : undefined;
   });
   const local = useIsLocalDesktop();
+  const attaching = useStore((s) => !!s.attaching[threadId]);
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const drag = useWindowDragProps();
@@ -444,7 +468,9 @@ function ThreadHeader({ thread, threadId }: { thread: ThreadControls | undefined
             className="inline-flex min-w-0 shrink cursor-default items-center gap-1.5 rounded-sm text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             <AgentIcon agentId={summary.agentId} className="size-3.5 shrink-0" />
-            {summary.live && !editing ? (
+            {attaching && !editing ? (
+              <Spinner className="size-3 shrink-0" aria-label={t("thread.attaching")} />
+            ) : summary.live && !editing ? (
               <span className="size-1.5 shrink-0 rounded-full bg-success" aria-label={t("thread.live")} />
             ) : null}
             {projectLabel ? <span className="max-w-36 truncate">{projectLabel}</span> : null}
@@ -481,6 +507,7 @@ function ThreadHeader({ thread, threadId }: { thread: ThreadControls | undefined
           </Tip>
         ) : null}
         {summary.archived ? <Badge variant="secondary">{t("sidebar.archived")}</Badge> : null}
+        <SidePill threadId={threadId} />
         <SubSessionsPill summary={summary} />
         <ChangesPill threadId={threadId} cwd={cwd} />
         {local && cwd ? <OpenMenu cwd={cwd} /> : null}
@@ -545,13 +572,7 @@ function ThreadHeader({ thread, threadId }: { thread: ThreadControls | undefined
                 {t("open.copyPath")}
               </MenuItem>
             ) : null}
-            <MenuItem
-              disabled={!summary.live}
-              onClick={() => void actions.detach(threadId).then((done) => done && toast.info(t("thread.detached")))}
-            >
-              <UnplugIcon />
-              {t("thread.detach")}
-            </MenuItem>
+            <ThreadConnectionMenuItem thread={summary} />
             <ThreadDeleteMenuItem thread={summary} onDelete={() => setDeleting(true)} />
             {cwd || source ? (
               <>
@@ -608,19 +629,16 @@ function ThreadComposer({ thread }: { thread: ThreadControls }) {
           rememberAgentOption(summary.agentId, realProjectCwd, option, value, undefined, activeModel, bypassMemoryScope);
         });
       }}
-      onSubmit={async (content) => {
-        const question = sideQuestion ? sideQuestionOf(content) : null;
-        if (question !== null) {
-          if (content.some((block) => block.type === "image")) throw new Error(t("side.textOnly"));
-          actions.openSideDrawer();
-          if (question) actions.askSide(summary.id, question);
-          return;
-        }
-        await actions.send(summary.id, content).catch((error: unknown) => {
+      onSideQuestion={sideQuestion ? (question) => {
+        actions.openSideDrawer();
+        if (question) actions.askSide(summary.id, question);
+      } : undefined}
+      onSubmit={(content) =>
+        actions.send(summary.id, content).catch((error: unknown) => {
           if (needsAuth(error)) setSignIn(true);
           throw error;
-        });
-      }}
+        })
+      }
       onStop={() => void actions.interrupt(summary.id)}
       running={running}
       midTurnInput={agent?.capabilities.midTurnInput}
@@ -633,12 +651,6 @@ function ThreadComposer({ thread }: { thread: ThreadControls }) {
     />
     </>
   );
-}
-
-/** The question behind `/btw`, or null for any other message. */
-function sideQuestionOf(content: ContentBlock[]) {
-  const text = content.find((block) => block.type === "text")?.text ?? "";
-  return /^\/btw(?=\s|$)\s*([\s\S]*)$/.exec(text.trim())?.[1] ?? null;
 }
 
 function needsAuth(error: unknown) {

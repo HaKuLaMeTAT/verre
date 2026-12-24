@@ -332,12 +332,18 @@ impl Core {
         if params.question.trim().is_empty() {
             return Err(bad_request("Side question is empty"));
         }
-        let answer = self
-            .thread(&params.thread_id)
-            .await?
-            .side_question(&params.question)
-            .await?;
-        Ok(ThreadSideQuestionResult { answer })
+        let core = self.clone();
+        // The answer is kept even when the client that asked is gone by then.
+        tokio::spawn(async move {
+            let answer = core
+                .thread(&params.thread_id)
+                .await?
+                .side_question(&params.question)
+                .await?;
+            Ok(ThreadSideQuestionResult { answer })
+        })
+        .await
+        .map_err(internal)?
     }
 
     pub(crate) async fn rewind_thread_files(
@@ -646,7 +652,7 @@ impl Core {
         Ok(())
     }
 
-    pub async fn agents(&self, refresh: bool) -> Vec<AgentInfo> {
+    pub async fn agents(self: &Arc<Self>, refresh: bool) -> Vec<AgentInfo> {
         if !refresh {
             if let Some(agents) = self.detection.read().unwrap().agents.as_ref() {
                 return self.current_auth(agents.clone());
@@ -657,7 +663,7 @@ impl Core {
     }
 
     async fn agents_with_lock(
-        &self,
+        self: &Arc<Self>,
         refresh: bool,
         reconfigured: Option<&BTreeSet<String>>,
         _lock: tokio::sync::MutexGuard<'_, ()>,
@@ -742,7 +748,50 @@ impl Core {
         self.publish(ServerEvent::AgentsUpdated {
             agents: agents.clone(),
         });
+        drop(detection);
+        self.refresh_agent_rate_limits(&agents, &disabled_ids);
         agents
+    }
+
+    /// Reads rate limits from agents whose quota command is separate from `info()` so a slow or
+    /// unavailable backend never delays startup detection or cached option reads.
+    fn refresh_agent_rate_limits(
+        self: &Arc<Self>,
+        agents: &[AgentInfo],
+        disabled_ids: &BTreeSet<String>,
+    ) {
+        if self.is_shutting_down() {
+            return;
+        }
+        let registry = self.registry();
+        let targets: Vec<_> = agents
+            .iter()
+            .filter(|info| {
+                info.installed && info.error.is_none() && !disabled_ids.contains(&info.id)
+            })
+            .filter_map(|info| {
+                let agent = registry.get(&info.id).ok()?;
+                let epoch = self.agent_config_epoch(&info.id);
+                Some((info.id.clone(), agent, epoch))
+            })
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let core = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut tasks = tokio::task::JoinSet::new();
+            for (id, agent, epoch) in targets {
+                tasks.spawn(async move { (id, epoch, agent.rate_limits().await) });
+            }
+            while let Some(result) = tasks.join_next().await {
+                // An agent without quota support must not cancel the remaining probes.
+                let Ok((id, epoch, Some((limits, _)))) = result else { continue };
+                if !core.is_shutting_down() && core.agent_config_epoch(&id) == epoch {
+                    core.record_agent_rate_limits(&id, limits);
+                }
+            }
+        });
     }
 
     fn merge_agent_rate_limits(&self, info: &mut AgentInfo) {
@@ -877,7 +926,7 @@ impl Core {
         agents
     }
 
-    pub(crate) async fn agent_info(&self, id: &str) -> Result<AgentInfo> {
+    pub(crate) async fn agent_info(self: &Arc<Self>, id: &str) -> Result<AgentInfo> {
         if let Some(info) = self
             .detection
             .read()
@@ -1095,6 +1144,32 @@ impl Core {
         });
     }
 
+    /// Resolves `(name, version)` for keying cached options without blocking on full startup
+    /// detection when the adapter can report its version directly.
+    async fn agent_option_context(
+        self: &Arc<Self>,
+        agent: &Arc<dyn verre_agent_api::Agent>,
+    ) -> Result<(String, Option<String>)> {
+        if let Some(info) = self
+            .detection
+            .read()
+            .unwrap()
+            .agents
+            .as_ref()
+            .and_then(|agents| agents.iter().find(|info| info.id == agent.id()).cloned())
+        {
+            return Ok((info.name, info.version));
+        }
+        if let Some(version) = agent.version().await {
+            let name = agent
+                .snapshot()
+                .map_or_else(|| agent.id().to_owned(), |info| info.name);
+            return Ok((name, Some(version)));
+        }
+        let info = self.agent_info(agent.id()).await?;
+        Ok((info.name, info.version))
+    }
+
     pub(crate) async fn agent_options(
         self: &Arc<Self>,
         params: AgentOptionsParams,
@@ -1115,13 +1190,13 @@ impl Core {
         let cache_cwd = self.option_cache_cwd(cwd.as_deref());
         // DSH can enumerate models independently. Its full ACP probe can take
         // several seconds, and the composer reloads when the version arrives.
-        let agent_version = if agent.id() == "deepseek" && params.prepare != Some(true) {
-            agent.snapshot().and_then(|info| info.version)
+        let (agent_name, raw_version) = if agent.id() == "deepseek" && params.prepare != Some(true) {
+            agent.snapshot().map_or_else(|| (agent.id().to_owned(), None), |info| (info.name, info.version))
         } else {
-            self.agent_info(agent.id()).await?.version
+            self.agent_option_context(&agent).await?
         };
         let selected = params.selected.unwrap_or_default();
-        let version = options_version(agent_version.as_deref());
+        let version = options_version(raw_version.as_deref());
         let key = option_key(
             agent.id(),
             version.as_deref(),
@@ -1149,12 +1224,33 @@ impl Core {
                 }
             }
         };
+        let is_poisoned_cache = |cached: &AgentOptionsResult| {
+            if !agent.options_need_session()
+                || crate::sessions::models(&cached.options).next().is_some()
+            {
+                return false;
+            }
+            let stored_baseline = self.store.agent_model_options(agent.id()).ok().flatten();
+            self.home.read_state(|state| {
+                fuller_cached_options(
+                    state,
+                    agent.id(),
+                    version.as_deref(),
+                    &key,
+                    &selected,
+                    &cached.options,
+                    stored_baseline.as_deref(),
+                )
+                .is_some()
+            })
+        };
         if let Some(mut cached) = (params.prepare != Some(true))
             .then(|| {
                 self.home
                     .read_state(|state| state.options.get(&key).cloned())
             })
             .flatten()
+            .filter(|cached| !is_poisoned_cache(cached))
         {
             merge_independent(&mut cached);
             normalize_agent_options(agent.id(), &mut cached.options);
@@ -1164,15 +1260,18 @@ impl Core {
         // Two-tier lookup: fall back to any cached (agent, version, *, selected) snapshot from
         // another directory so switching projects does not require clicking "Load options" again.
         if params.prepare != Some(true) {
-            let fallback = self.home.read_state(|state| {
-                cached_elsewhere(state, agent.id(), version.as_deref(), &selected).map(|value| {
-                    AgentOptionsResult {
-                        options: value.options.clone(),
-                        commands: Vec::new(),
-                        needs_session: false,
-                    }
+            let fallback = self
+                .home
+                .read_state(|state| {
+                    cached_elsewhere(state, agent.id(), version.as_deref(), &selected).map(
+                        |value| AgentOptionsResult {
+                            options: value.options.clone(),
+                            commands: Vec::new(),
+                            needs_session: false,
+                        },
+                    )
                 })
-            });
+                .filter(|cached| !is_poisoned_cache(cached));
             if let Some(mut cached) = fallback {
                 merge_independent(&mut cached);
                 normalize_agent_options(agent.id(), &mut cached.options);
@@ -1234,6 +1333,33 @@ impl Core {
         } else {
             key
         };
+        if crate::sessions::models(&result.options).next().is_none() {
+            let stored_baseline = self.store.agent_model_options(agent.id()).ok().flatten();
+            let degraded = self.home.read_state(|state| {
+                fuller_cached_options(
+                    state,
+                    agent.id(),
+                    version.as_deref(),
+                    &key,
+                    &selected,
+                    &result.options,
+                    stored_baseline.as_deref(),
+                )
+                .is_some()
+            });
+            if degraded {
+                return Err(AgentError::new(
+                    ErrorCode::AgentUnavailable,
+                    format!(
+                        "{} did not return its model list. Its service may be temporarily unavailable; try again.",
+                        agent_name
+                    ),
+                ));
+            }
+            if agent.options_need_session() {
+                return Ok(result);
+            }
+        }
         {
             let epochs = self.agent_config_epochs.lock().unwrap();
             let current = epochs.get(agent.id()).copied().unwrap_or(0);
@@ -1299,6 +1425,9 @@ impl Core {
             };
             normalize_agent_options(agent.id(), &mut result.options);
             if result.options == shown.options && result.commands == shown.commands {
+                return;
+            }
+            if crate::sessions::offers_fewer(&result.options, &shown.options) {
                 return;
             }
             if core.agent_config_epoch(agent.id()) != epoch {
@@ -1445,39 +1574,26 @@ impl Core {
     }
 
     /// Caches the options a new session started with for its agent. Options that offer fewer
-    /// than the cache shows for this directory, or for another one when this has none yet, are
-    /// returned instead with the cached list they fall short of, for the thread to cache once the
-    /// agent confirms a turn and to compare its options with until then: an agent without its
-    /// backend can start with a partial list.
-    /// Caches what an agent offered in a session that did not start because it lacks a choice the
-    /// user made, so the next attempt chooses from that instead of the list that failed.
-    pub(crate) async fn remember_refusal(
-        &self,
-        agent_id: &str,
-        cwd: &Path,
-        options: Vec<verre_proto::ConfigOption>,
-    ) {
-        let options = verre_agent_api::AgentOptions {
-            options,
-            ..Default::default()
-        };
-        match self.remember_initial_options(agent_id, cwd, options).await {
-            Ok(_) => self.publish(ServerEvent::AgentOptionsChanged {
-                agent_id: agent_id.to_owned(),
-            }),
-            Err(error) => self
-                .home
-                .log(&format!("Could not cache the options offered: {error}")),
-        }
-    }
-
+    /// than the cache or recent thread options show (including across agent updates), or
+    /// model-less lists from session-bound agents, are returned instead for the thread to cache
+    /// only once the agent confirms a turn: an agent without its backend can start with a
+    /// partial list.
     pub(crate) async fn remember_initial_options(
-        &self,
+        self: &Arc<Self>,
         agent_id: &str,
         cwd: &Path,
         mut options: verre_agent_api::AgentOptions,
-    ) -> Result<Option<(String, AgentOptionsResult, Vec<verre_proto::ConfigOption>)>> {
-        let version = options_version(self.agent_info(agent_id).await?.version.as_deref());
+    ) -> Result<
+        Option<(
+            String,
+            AgentOptionsResult,
+            Option<Vec<verre_proto::ConfigOption>>,
+        )>,
+    > {
+        let agent = self.registry().get(agent_id)?;
+        let (_, raw_version) = self.agent_option_context(&agent).await?;
+        let version = options_version(raw_version.as_deref());
+        let needs_session = agent.options_need_session();
         let cache_cwd = self.option_cache_cwd(Some(cwd));
         let key = option_key(
             agent_id,
@@ -1492,22 +1608,52 @@ impl Core {
             needs_session: false,
         };
         let unselected = BTreeMap::new();
-        self.home.change_state(|state| {
-            let fuller = state
-                .options
-                .get(&key)
-                .or_else(|| cached_elsewhere(state, agent_id, version.as_deref(), &unselected))
-                .filter(|cached| crate::sessions::offers_fewer(&result.options, &cached.options))
-                .map(|cached| cached.options.clone());
-            if let Some(fuller) = fuller {
-                return Some((key, result, fuller));
+        if crate::sessions::models(&result.options).next().is_none() {
+            let stored_baseline = self.store.agent_model_options(agent_id).ok().flatten();
+            let fuller = self.home.read_state(|state| {
+                fuller_cached_options(
+                    state,
+                    agent_id,
+                    version.as_deref(),
+                    &key,
+                    &unselected,
+                    &result.options,
+                    stored_baseline.as_deref(),
+                )
+            });
+            if fuller.is_some() || needs_session {
+                return Ok(Some((key, result, fuller)));
             }
-            cache_options(state, key, result);
-            None
-        })
+        }
+        self.home
+            .change_state(|state| cache_options(state, key, result))?;
+        Ok(None)
     }
 
-    pub(crate) async fn update_settings(&self, params: SettingsUpdateParams) -> Result<Settings> {
+    /// Caches what an agent offered in a session that did not start because it lacks a choice the
+    /// user made, so the next attempt chooses from that instead of the list that failed.
+    pub(crate) async fn remember_refusal(
+        self: &Arc<Self>,
+        agent_id: &str,
+        cwd: &Path,
+        options: Vec<verre_proto::ConfigOption>,
+    ) {
+        let options = verre_agent_api::AgentOptions {
+            options,
+            ..Default::default()
+        };
+        match self.remember_initial_options(agent_id, cwd, options).await {
+            Ok(None) => self.publish(ServerEvent::AgentOptionsChanged {
+                agent_id: agent_id.to_owned(),
+            }),
+            Ok(Some(_)) => {}
+            Err(error) => self
+                .home
+                .log(&format!("Could not cache the options offered: {error}")),
+        }
+    }
+
+    pub(crate) async fn update_settings(self: &Arc<Self>, params: SettingsUpdateParams) -> Result<Settings> {
         let agents_changed = params.patch.get("agents").is_some();
         let refresh = self.detection_refresh.lock().await;
         let (updated, (replacement, reconfigured)) =
@@ -2176,19 +2322,71 @@ fn cached_elsewhere<'a>(
     version: Option<&str>,
     selected: &BTreeMap<String, String>,
 ) -> Option<&'a AgentOptionsResult> {
-    state.options.iter().find_map(|(key, value)| {
-        let (stored_agent, stored_version, _, stored_selected): (
-            String,
-            Option<String>,
-            Option<String>,
-            BTreeMap<String, String>,
-        ) = serde_json::from_str(key).ok()?;
-        (stored_agent == agent
-            && stored_version.as_deref() == version
-            && &stored_selected == selected
-            && !value.options.is_empty())
-        .then_some(value)
-    })
+    state
+        .options
+        .iter()
+        .filter_map(|(key, value)| {
+            let (stored_agent, stored_version, _, stored_selected) =
+                serde_json::from_str::<OptionKey>(key).ok()?;
+            (stored_agent == agent
+                && stored_version.as_deref() == version
+                && &stored_selected == selected
+                && !value.options.is_empty())
+            .then_some(value)
+        })
+        .max_by_key(|value| {
+            (
+                crate::sessions::models(&value.options).next().is_some(),
+                value.options.len(),
+            )
+        })
+}
+
+/// A fuller known option list for `agent` that `options` falls short of (offering no models and
+/// no new options of its own). Checks the exact key, another directory on the same version,
+/// earlier versions kept in `state.json`, and finally a recent thread's remembered options.
+fn fuller_cached_options(
+    state: &crate::home::State,
+    agent: &str,
+    version: Option<&str>,
+    key: &str,
+    selected: &BTreeMap<String, String>,
+    options: &[verre_proto::ConfigOption],
+    stored_baseline: Option<&[verre_proto::ConfigOption]>,
+) -> Option<Vec<verre_proto::ConfigOption>> {
+    if crate::sessions::models(options).next().is_some() {
+        return None;
+    }
+    if let Some(cached) = state
+        .options
+        .get(key)
+        .filter(|cached| crate::sessions::offers_fewer(options, &cached.options))
+    {
+        return Some(cached.options.clone());
+    }
+    if let Some(cached) = cached_elsewhere(state, agent, version, selected)
+        .filter(|cached| crate::sessions::offers_fewer(options, &cached.options))
+    {
+        return Some(cached.options.clone());
+    }
+    if let Some(earlier) = state
+        .options
+        .iter()
+        .filter_map(|(stored_key, value)| {
+            let (stored_agent, _, _, stored_selected) =
+                serde_json::from_str::<OptionKey>(stored_key).ok()?;
+            (stored_agent == agent
+                && (stored_selected == *selected || stored_selected.is_empty())
+                && crate::sessions::offers_fewer(options, &value.options))
+            .then_some(&value.options)
+        })
+        .max_by_key(|cached| cached.len())
+    {
+        return Some(earlier.clone());
+    }
+    stored_baseline
+        .filter(|baseline| crate::sessions::offers_fewer(options, baseline))
+        .map(ToOwned::to_owned)
 }
 
 type OptionKey = (
@@ -3346,5 +3544,487 @@ mod tests {
         assert!(!found.contains(&hit("top", false)), "{found:?}");
         assert!(found.contains(&hit("nested", false)), "{found:?}");
         assert!(search(true, false).contains(&hit("top", false)));
+    }
+
+    #[tokio::test]
+    async fn degraded_prepare_options_does_not_poison_cache_and_recovers() {
+        use verre_agent_api::{
+            async_trait, Agent, AgentOptions, EventSink, Session, SessionPage, StartRequest,
+            Transcript,
+        };
+        use verre_proto::{
+            rpc::AuthenticateResult, AgentAuth, AgentCapabilities, AgentInfo, AgentKind,
+            ConfigCategory, ConfigChoice, ConfigOption,
+        };
+
+        struct ToggleAcpAgent {
+            version: std::sync::Mutex<String>,
+            prepared: std::sync::Mutex<Vec<ConfigOption>>,
+        }
+
+        #[async_trait]
+        impl Agent for ToggleAcpAgent {
+            fn id(&self) -> &str {
+                "antigravity"
+            }
+            async fn info(&self) -> AgentInfo {
+                AgentInfo {
+                    id: "antigravity".into(),
+                    name: "Antigravity".into(),
+                    kind: AgentKind::Acp,
+                    installed: true,
+                    path: Some("agy".into()),
+                    version: Some(self.version.lock().unwrap().clone()),
+                    auth: AgentAuth {
+                        state: verre_proto::AuthState::Ok,
+                        methods: Vec::new(),
+                        account: None,
+                        provider: None,
+                        endpoint: None,
+                    },
+                    capabilities: AgentCapabilities::default(),
+                    error: None,
+                    rate_limits: Vec::new(),
+                    rate_limits_updated_at: None,
+                    rate_limits_source: None,
+                    rate_limits_external: false,
+                }
+            }
+            async fn authenticate(&self, _: &str) -> Result<AuthenticateResult> {
+                Ok(AuthenticateResult::default())
+            }
+            fn options_need_session(&self) -> bool {
+                true
+            }
+            async fn options(
+                &self,
+                _: Option<&Path>,
+                _: &BTreeMap<String, String>,
+            ) -> Result<AgentOptions> {
+                Ok(AgentOptions::default())
+            }
+            async fn prepare_options(
+                &self,
+                _: Option<&Path>,
+                _: &BTreeMap<String, String>,
+            ) -> Result<AgentOptions> {
+                Ok(AgentOptions {
+                    options: self.prepared.lock().unwrap().clone(),
+                    commands: Vec::new(),
+                })
+            }
+            async fn list(&self, _: Option<String>) -> Result<SessionPage> {
+                Ok(SessionPage::default())
+            }
+            async fn read(&self, _: &str, _: Option<&Path>) -> Result<Transcript> {
+                Ok(Transcript::default())
+            }
+            async fn start(&self, _: StartRequest, _: EventSink) -> Result<Arc<dyn Session>> {
+                unreachable!()
+            }
+            async fn attach(
+                &self,
+                _: &str,
+                _: Option<&Path>,
+                _: EventSink,
+            ) -> Result<Arc<dyn Session>> {
+                unreachable!()
+            }
+            async fn shutdown(&self) {}
+        }
+
+        let mode_only = || {
+            vec![ConfigOption {
+                id: "mode".into(),
+                name: "Mode".into(),
+                description: None,
+                category: ConfigCategory::Mode,
+                current_value: "default".into(),
+                choices: vec![ConfigChoice {
+                    value: "default".into(),
+                    name: "Default".into(),
+                    description: None,
+                    group: None,
+                    danger: false,
+                }],
+            }]
+        };
+        let full = || {
+            let mut opts = vec![ConfigOption {
+                id: "model".into(),
+                name: "Model".into(),
+                description: None,
+                category: ConfigCategory::Model,
+                current_value: "gemini-4-neon".into(),
+                choices: vec![ConfigChoice {
+                    value: "gemini-4-neon".into(),
+                    name: "Gemini Neon".into(),
+                    description: None,
+                    group: None,
+                    danger: false,
+                }],
+            }];
+            opts.extend(mode_only());
+            opts
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let cwd_str = cwd.to_string_lossy().into_owned();
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let agent = Arc::new(ToggleAcpAgent {
+            version: std::sync::Mutex::new("1.6.3".into()),
+            prepared: std::sync::Mutex::new(mode_only()),
+        });
+        let registry = Registry::new([agent.clone() as Arc<dyn Agent>]).unwrap();
+        let core = Core::new(home, registry);
+
+        // 1. Fresh install: model-less prepare returns Ok (so model-less custom ACP works)
+        //    without poisoning state.json.
+        let first = core
+            .agent_options(AgentOptionsParams {
+                agent_id: "antigravity".into(),
+                cwd: Some(cwd_str.clone()),
+                selected: None,
+                prepare: Some(true),
+            })
+            .await
+            .unwrap();
+        assert_eq!(first.options.len(), 1);
+        assert!(core.home.read_state(|state| state.options.is_empty()));
+        let after_fresh = core
+            .agent_options(AgentOptionsParams {
+                agent_id: "antigravity".into(),
+                cwd: Some(cwd_str.clone()),
+                selected: None,
+                prepare: None,
+            })
+            .await
+            .unwrap();
+        assert!(after_fresh.needs_session);
+
+        // 2. Prior version cached full options: after upgrading to 1.6.3, a degraded 503
+        //    response fails cleanly and preserves the earlier baseline instead of caching [mode].
+        let old_key = option_key(
+            "antigravity",
+            options_version(Some("1.6.2")).as_deref(),
+            Some(&files::normalize(&cwd)),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        core.home
+            .change_state(|state| {
+                cache_options(
+                    state,
+                    old_key.clone(),
+                    AgentOptionsResult {
+                        options: full(),
+                        commands: Vec::new(),
+                        needs_session: false,
+                    },
+                );
+            })
+            .unwrap();
+        let err = core
+            .agent_options(AgentOptionsParams {
+                agent_id: "antigravity".into(),
+                cwd: Some(cwd_str.clone()),
+                selected: None,
+                prepare: Some(true),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::AgentUnavailable);
+        assert!(core
+            .home
+            .read_state(|state| state.options.contains_key(&old_key) && state.options.len() == 1));
+
+        // 2b. remember_initial_options and remember_refusal also hold back [mode] across upgrades.
+        let held = core
+            .remember_initial_options(
+                "antigravity",
+                &cwd,
+                AgentOptions {
+                    options: mode_only(),
+                    commands: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(held.is_some());
+        let mut events = core.events.subscribe();
+        core.remember_refusal("antigravity", &cwd, mode_only())
+            .await;
+        assert!(events.try_recv().is_err());
+        assert!(core
+            .home
+            .read_state(|state| state.options.contains_key(&old_key) && state.options.len() == 1));
+
+        // 3. Once the backend recovers, prepare_options succeeds and replaces the old version.
+        *agent.prepared.lock().unwrap() = full();
+        let recovered = core
+            .agent_options(AgentOptionsParams {
+                agent_id: "antigravity".into(),
+                cwd: Some(cwd_str.clone()),
+                selected: None,
+                prepare: Some(true),
+            })
+            .await
+            .unwrap();
+        assert_eq!(recovered.options.len(), 2);
+
+        // 4. Refreshing during a later outage fails cleanly and keeps the valid 1.6.3 cache.
+        *agent.prepared.lock().unwrap() = mode_only();
+        let refresh_err = core
+            .agent_options(AgentOptionsParams {
+                agent_id: "antigravity".into(),
+                cwd: Some(cwd_str.clone()),
+                selected: None,
+                prepare: Some(true),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(refresh_err.code, ErrorCode::AgentUnavailable);
+        let cached = core
+            .agent_options(AgentOptionsParams {
+                agent_id: "antigravity".into(),
+                cwd: Some(cwd_str.clone()),
+                selected: None,
+                prepare: None,
+            })
+            .await
+            .unwrap();
+        assert!(!cached.needs_session);
+        assert_eq!(cached.options.len(), 2);
+
+        // 5. An already-poisoned [mode]-only cache entry is ignored when index.db has models.
+        let current_key = option_key(
+            "antigravity",
+            options_version(Some("1.6.3")).as_deref(),
+            Some(&files::normalize(&cwd)),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        core.store
+            .set_thread_options("antigravity:t1", &full())
+            .unwrap();
+        core.home
+            .change_state(|state| {
+                state.options.clear();
+                state.options.insert(
+                    current_key,
+                    AgentOptionsResult {
+                        options: mode_only(),
+                        commands: Vec::new(),
+                        needs_session: false,
+                    },
+                );
+            })
+            .unwrap();
+        let reopened = core
+            .agent_options(AgentOptionsParams {
+                agent_id: "antigravity".into(),
+                cwd: Some(cwd_str),
+                selected: None,
+                prepare: None,
+            })
+            .await
+            .unwrap();
+        assert!(reopened.needs_session);
+    }
+
+    #[tokio::test]
+    async fn cached_options_and_detection_do_not_block_on_slow_info_or_quota() {
+        use tokio::sync::Notify;
+        use verre_agent_api::{
+            async_trait, Agent, AgentOptions, EventSink, Session, SessionPage, StartRequest,
+            Transcript,
+        };
+        use verre_proto::{
+            rpc::AuthenticateResult, AgentAuth, AgentCapabilities, AgentInfo, AgentKind,
+            ConfigCategory, ConfigChoice, ConfigOption, RateLimit,
+        };
+
+        struct SlowAgent {
+            info_gate: Arc<Notify>,
+            quota_gate: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl Agent for SlowAgent {
+            fn id(&self) -> &str {
+                "antigravity"
+            }
+            fn snapshot(&self) -> Option<AgentInfo> {
+                Some(AgentInfo {
+                    id: "antigravity".into(),
+                    name: "Antigravity".into(),
+                    kind: AgentKind::Acp,
+                    installed: true,
+                    path: Some("agy".into()),
+                    version: None,
+                    auth: AgentAuth {
+                        state: verre_proto::AuthState::Unknown,
+                        methods: Vec::new(),
+                        account: None,
+                        provider: None,
+                        endpoint: None,
+                    },
+                    capabilities: AgentCapabilities::default(),
+                    error: None,
+                    rate_limits: Vec::new(),
+                    rate_limits_updated_at: None,
+                    rate_limits_source: None,
+                    rate_limits_external: false,
+                })
+            }
+            async fn version(&self) -> Option<String> {
+                Some("1.6.3".into())
+            }
+            async fn rate_limits(&self) -> Option<(Vec<RateLimit>, i64)> {
+                self.quota_gate.notified().await;
+                Some((
+                    vec![RateLimit {
+                        label: "Gemini Models (5h)".into(),
+                        used_percent: 23.0,
+                        resets_at: None,
+                        detail: None,
+                    }],
+                    now(),
+                ))
+            }
+            async fn info(&self) -> AgentInfo {
+                self.info_gate.notified().await;
+                let mut info = self.snapshot().unwrap();
+                info.version = Some("1.6.3".into());
+                info.auth.state = verre_proto::AuthState::Ok;
+                info
+            }
+            async fn authenticate(&self, _: &str) -> Result<AuthenticateResult> {
+                Ok(AuthenticateResult::default())
+            }
+            fn options_need_session(&self) -> bool {
+                true
+            }
+            async fn options(
+                &self,
+                _: Option<&Path>,
+                _: &BTreeMap<String, String>,
+            ) -> Result<AgentOptions> {
+                Ok(AgentOptions::default())
+            }
+            async fn list(&self, _: Option<String>) -> Result<SessionPage> {
+                Ok(SessionPage::default())
+            }
+            async fn read(&self, _: &str, _: Option<&Path>) -> Result<Transcript> {
+                Ok(Transcript::default())
+            }
+            async fn start(&self, _: StartRequest, _: EventSink) -> Result<Arc<dyn Session>> {
+                unreachable!()
+            }
+            async fn attach(
+                &self,
+                _: &str,
+                _: Option<&Path>,
+                _: EventSink,
+            ) -> Result<Arc<dyn Session>> {
+                unreachable!()
+            }
+            async fn shutdown(&self) {}
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let info_gate = Arc::new(Notify::new());
+        let quota_gate = Arc::new(Notify::new());
+        let agent = Arc::new(SlowAgent {
+            info_gate: info_gate.clone(),
+            quota_gate: quota_gate.clone(),
+        });
+        let core = Core::new(home, Registry::new([agent as Arc<dyn Agent>]).unwrap());
+        let key = option_key(
+            "antigravity",
+            options_version(Some("1.6.3")).as_deref(),
+            Some(&files::normalize(&cwd)),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let model = ConfigOption {
+            id: "model".into(),
+            name: "Model".into(),
+            description: None,
+            category: ConfigCategory::Model,
+            current_value: "gemini-4-neon".into(),
+            choices: vec![ConfigChoice {
+                value: "gemini-4-neon".into(),
+                name: "Gemini Neon".into(),
+                description: None,
+                group: None,
+                danger: false,
+            }],
+        };
+        core.home
+            .change_state(|state| {
+                cache_options(
+                    state,
+                    key,
+                    AgentOptionsResult {
+                        options: vec![model.clone()],
+                        commands: Vec::new(),
+                        needs_session: false,
+                    },
+                );
+            })
+            .unwrap();
+
+        // Reading cached options uses agent.version() and returns immediately even while info()
+        // and rate_limits() are blocked.
+        let fast = tokio::time::timeout(
+            Duration::from_secs(2),
+            core.agent_options(AgentOptionsParams {
+                agent_id: "antigravity".into(),
+                cwd: Some(cwd.to_string_lossy().into_owned()),
+                selected: None,
+                prepare: None,
+            }),
+        )
+        .await
+        .expect("cached agent_options must not wait for info()")
+        .unwrap();
+        assert!(!fast.needs_session);
+        assert_eq!(fast.options, vec![model]);
+
+        // Startup detection returns as soon as info() finishes, without waiting for rate_limits().
+        let mut events = core.events.subscribe();
+        let detect = tokio::spawn({
+            let core = Arc::clone(&core);
+            async move { core.agents(false).await }
+        });
+        tokio::task::yield_now().await;
+        info_gate.notify_waiters();
+        let agents = tokio::time::timeout(Duration::from_secs(2), detect)
+            .await
+            .expect("agents(false) must not wait for rate_limits()")
+            .unwrap();
+        assert_eq!(agents.len(), 1);
+        assert!(agents[0].rate_limits.is_empty());
+
+        // Once the background quota command finishes, it updates the agent and notifies clients.
+        quota_gate.notify_waiters();
+        let updated = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let ServerEvent::AgentChanged { agent } = &*events.recv().await.unwrap() {
+                    if !agent.rate_limits.is_empty() {
+                        return agent.clone();
+                    }
+                }
+            }
+        })
+        .await
+        .expect("background rate_limits must publish AgentChanged");
+        assert_eq!(updated.rate_limits[0].used_percent, 23.0);
     }
 }

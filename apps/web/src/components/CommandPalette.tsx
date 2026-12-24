@@ -21,6 +21,7 @@ import {
   SquarePenIcon,
   SquareTerminalIcon,
   SunIcon,
+  PlugIcon,
   UnplugIcon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -28,7 +29,7 @@ import { client } from "~/api/client";
 import type { SearchHit, ThreadSummary } from "~/api/types";
 import { ensureLocale, loadedTranslations, useT } from "~/i18n";
 import { exportThreadAsMarkdown } from "~/lib/exportThread";
-import { copyThreadMarkdown } from "./ThreadMenuActions";
+import { canAttach, copyThreadMarkdown } from "./ThreadMenuActions";
 import { relativeTime, samePath } from "~/lib/format";
 import { binding, formatShortcut } from "~/lib/keyboard";
 import { cn } from "~/lib/utils";
@@ -392,6 +393,20 @@ export function CommandPalette() {
                     run: () => {
                       close();
                       void actions.openExternal(activeCwd, "folder");
+                    },
+                  },
+                ]
+              : []),
+            ...(canAttach(activeSummary)
+              ? [
+                  {
+                    key: "attach",
+                    icon: <PlugIcon className="size-4 text-muted-foreground" />,
+                    title: t("thread.attach"),
+                    keywords: "attach resume connect",
+                    run: () => {
+                      close();
+                      void actions.attach(activeThreadId);
                     },
                   },
                 ]

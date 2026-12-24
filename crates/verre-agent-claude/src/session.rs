@@ -838,7 +838,7 @@ impl Session for ClaudeSession {
         })
     }
 
-    async fn side_question(&self, question: &str) -> Result<String> {
+    async fn side_question(&self, question: &str, _: &[verre_proto::SideAnswer]) -> Result<String> {
         let request = json!({"subtype":"side_question","question":question});
         let reply = self.control(request, Duration::from_secs(12 * 60)).await?;
         string(&reply, "response")

@@ -70,6 +70,7 @@ struct HttpState {
     web_dir: Option<PathBuf>,
     stopping: watch::Receiver<bool>,
     starts: rpc::StartReceipts,
+    sending: Arc<rpc::Sending>,
     uploads: Semaphore,
     pdf_streams: Arc<Semaphore>,
 }
@@ -93,6 +94,7 @@ impl Server {
             },
             stopping,
             starts: rpc::StartReceipts::default(),
+            sending: Arc::default(),
             uploads: Semaphore::new(MAX_CONCURRENT_UPLOADS),
             pdf_streams: Arc::new(Semaphore::new(MAX_CONCURRENT_PDF_STREAMS)),
         });

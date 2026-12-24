@@ -42,9 +42,11 @@ import { QuestionCard, useQuestionTitle } from "./QuestionCard";
 import { copyableReplies, questionReplies, type QuestionReply } from "./questionForm";
 import { useUnobservedBefore } from "./threadContext";
 import { useFindReveal } from "./threadFind";
-import { DiffBlock, JsonBlock, TerminalBlock, TextBlock, diffStats } from "./ToolDetails";
+import { diffStats } from "./diffLines";
+import { DiffBlock, JsonBlock, TerminalBlock, TextBlock } from "./ToolDetails";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
-import { isGuardianReview, subagentActivity, subagentItems } from "./subagent";
+import { isGuardianReview, omittedBody, subagentActivity, subagentItems } from "./subagent";
+import { ToolBodyLoader } from "./toolBody";
 
 const toolIcons: Record<ToolKind, typeof WrenchIcon> = {
   read: FileTextIcon,
@@ -176,7 +178,7 @@ export const UserMessage = memo(function UserMessage({
         <div className="flex max-w-[80%] flex-wrap justify-end gap-1.5">
           {images.map((image, index) => {
             if (image.type !== "image") return null;
-            const uri = image.uri && /^(?:https?:|data:image\/)/i.test(image.uri) ? image.uri : undefined;
+            const uri = image.uri && /^(?:https?:|blob:|data:image\/)/i.test(image.uri) ? image.uri : undefined;
             const src = image.data ? `data:${image.mimeType};base64,${image.data}` : uri;
             if (!src) return null;
             return (
@@ -347,9 +349,11 @@ function toolTitle(item: ItemOf<"tool_call">) {
     const lines = unwrapShell(item.title).split("\n").filter((line) => line.trim());
     return lines.length > 1 ? `${lines[0]} …` : (lines[0] ?? item.title);
   }
-  const diffs = item.content.filter((block) => block.type === "diff");
-  if (item.kind === "edit" && diffs.length > 0 && !/[./\\]/.test(item.title)) {
-    const names = diffs.map((block) => (block as { path: string }).path.split(/[\\/]/).at(-1) ?? block.path);
+  const paths = item.content.flatMap((block) =>
+    block.type === "diff" ? [block.path] : block.type === "omitted" ? block.files.map((file) => file.path) : [],
+  );
+  if (item.kind === "edit" && paths.length > 0 && !/[./\\]/.test(item.title)) {
+    const names = paths.map((path) => path.split(/[\\/]/).at(-1) ?? path);
     return `${item.title} · ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` +${names.length - 3}` : ""}`;
   }
   return item.title;
@@ -366,7 +370,7 @@ function toolSummary(item: ItemOf<"tool_call">) {
   );
 }
 
-export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"tool_call"> }) {
+export const ToolCallRow = memo(function ToolCallRow({ item, threadId }: { item: ItemOf<"tool_call">; threadId: string }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
@@ -377,6 +381,7 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
   const exitCode = failed ? exitCodeOf(item) : null;
   const steps = useMemo(() => subagentItems(item), [item]);
   const activity = steps && !open && running ? subagentActivity(steps) : "";
+  const omitted = !!omittedBody(item);
   const expandable = item.content.length > 0 || item.input !== null || item.output !== null;
   return (
     <div>
@@ -404,7 +409,8 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
       >
         {open ? (
           <WorkLogDetails>
-            {steps?.length ? <SubagentSteps steps={steps} /> : null}
+            {omitted ? <ToolBodyLoader threadId={threadId} itemIds={[item.id]} /> : null}
+            {steps?.length ? <SubagentSteps steps={steps} threadId={threadId} /> : null}
             {(steps?.length && !failed ? [] : item.content).map((block, index) => {
               switch (block.type) {
                 case "terminal":
@@ -451,7 +457,7 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
   );
 });
 
-function SubagentSteps({ steps: latest }: { steps: Item[] }) {
+function SubagentSteps({ steps: latest, threadId }: { steps: Item[]; threadId: string }) {
   const steps = useDeferredValue(latest);
   const ref = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -478,7 +484,7 @@ function SubagentSteps({ steps: latest }: { steps: Item[] }) {
           case "reasoning":
             return <Reasoning key={step.id} item={step} />;
           case "tool_call":
-            return <ToolCallRow key={step.id} item={step} />;
+            return <ToolCallRow key={step.id} item={step} threadId={threadId} />;
           case "notice":
             return <NoticeRow key={step.id} item={step} />;
           default:
